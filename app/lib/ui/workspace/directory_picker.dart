@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../runtime/local_paths.dart';
+import '../../state/agent_backends_scan_state.dart' show agentBackendsConnectionProvider;
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart' show HostKind;
 import '../../state/sessions_state.dart' show localWorkspaceDir;
@@ -115,7 +116,7 @@ class DirectoryLocationsSheet extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final conn = ref.watch(activeConnectionProvider).value;
+    final conn = ref.watch(activeConnectionProvider).value ?? ref.watch(agentBackendsConnectionProvider);
     final local = conn?.isLocal ?? true;
     final phoneStorage = ref.watch(settingsProvider.select((s) => s.phoneStorage));
     final recent = ref.watch(workspacePrefsProvider.select((p) => p.recent));
@@ -309,7 +310,8 @@ class _DirectoryBrowserPageState extends ConsumerState<DirectoryBrowserPage> {
   /// Folders walked through, for 「返回」 one level at a time.
   final List<String> _history = [];
 
-  DshClient? get _client => ref.read(activeConnectionProvider).value?.client;
+  DshClient? get _client =>
+      (ref.read(activeConnectionProvider).value ?? ref.read(agentBackendsConnectionProvider))?.client;
 
   @override
   void initState() {
@@ -357,7 +359,8 @@ class _DirectoryBrowserPageState extends ConsumerState<DirectoryBrowserPage> {
     final level = _level;
     final client = _levelOwner;
     if (level == null || client == null || _busy) return;
-    final local = ref.read(activeConnectionProvider).value?.isLocal ?? true;
+    final local =
+        (ref.read(activeConnectionProvider).value ?? ref.read(agentBackendsConnectionProvider))?.isLocal ?? true;
     final name = await askFolderName(
       context,
       parentName: levelTitle(level, local: local),
@@ -386,7 +389,7 @@ class _DirectoryBrowserPageState extends ConsumerState<DirectoryBrowserPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final conn = ref.watch(activeConnectionProvider).value;
+    final conn = ref.watch(activeConnectionProvider).value ?? ref.watch(agentBackendsConnectionProvider);
     final local = conn?.isLocal ?? true;
     final level = _level;
     final title = level == null ? l10n.remoteDirectoryPickerTitle : levelTitle(level, local: local);

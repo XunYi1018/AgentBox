@@ -133,6 +133,17 @@ extension WorkspacesApi on DshClient {
     return path;
   }
 
+  /// `workspace/list`: one-shot baseline snapshot for pure agent-host (slim)
+  /// containers that do not serve the `workspace/follow` mux stream.
+  Future<WorkspaceBaseline> listWorkspacesSnapshot() async {
+    final value = asMapOrEmpty(await rpc.call('workspace/list', const {}));
+    return WorkspaceBaseline(
+      asListOrEmpty(value['items']).map(Workspace.fromJson).toList(growable: false),
+      asStringList(value['archivedSessionIds']),
+      asStringList(value['pinnedSessionIds']),
+    );
+  }
+
   /// `workspace/rename`: a unique, non-blank title.
   Future<Workspace> renameWorkspace(String workspaceId, String title) async {
     final value = asMapOrEmpty(

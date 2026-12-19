@@ -9,10 +9,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/agent_backend_state.dart' show activeAgentBackendProvider;
 import '../../state/connection_state.dart';
 import '../../state/drawer_view_state.dart';
 import '../../state/sessions_state.dart';
 import '../../state/workspaces_state.dart';
+import '../shell/drawer/agent_session_list.dart' show agentSessionsProvider;
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
 import '../common/list_page_row.dart';
@@ -145,7 +147,10 @@ class _WorkspaceSheetState extends ConsumerState<WorkspaceSheet> {
     var sections = ref.watch(workspaceSectionsProvider);
     final selected = ref.watch(selectedWorkspaceProvider)?.workspaceId;
     final counts = ref.watch(workspaceCountsProvider);
-    final total = ref.watch(sessionsProvider.select((s) => s.value?.length ?? 0));
+    final isExternalAgent = ref.watch(activeAgentBackendProvider) != null;
+    final total = isExternalAgent
+        ? ref.watch(agentSessionsProvider(null).select((s) => s.sessions.length))
+        : ref.watch(sessionsProvider.select((s) => s.value?.length ?? 0));
     final local = ref.watch(activeConnectionProvider.select((c) => c.value?.isLocal ?? true));
     final prefs = ref.read(workspacePrefsProvider.notifier);
 

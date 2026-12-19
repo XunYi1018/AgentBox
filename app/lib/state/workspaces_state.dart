@@ -19,6 +19,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/l10n.dart';
+import 'agent_backends_scan_state.dart' show agentBackendsConnectionProvider;
+import 'connection_state.dart';
 import 'hosts_state.dart';
 import 'new_chat_modes.dart' show presetInsteadOfMissing;
 import 'read_list_cache.dart';
@@ -96,20 +98,63 @@ class WorkspacesController extends Notifier<WorkspacesState> {
     _rows.clear();
     _order = const [];
     _removed.clear();
-    final conn = r.watch(readListLiveConnectionProvider);
-    _client = conn?.client;
-    _identity = conn == null ? null : r.watch(readListIdentityProvider);
-    if (conn == null) return const WorkspacesState();
-    final sub = conn.client.watchWorkspaces().listen(
-      (update) {
-        if (r.mounted) _onFrame(update);
-      },
-      onError: (Object _) {
-        if (r.mounted && !state.ready) state = state.copyWith(status: WorkspacesStatus.failed);
-      },
-    );
-    ref.onDispose(() => unawaited(sub.cancel()));
+    final dshConn = r.watch(readListLiveConnectionProvider);
+    if (dshConn != null) {
+      _client = dshConn.client;
+      _identity = r.watch(readListIdentityProvider);
+      final sub = dshConn.client.watchWorkspaces().listen(
+        (update) {
+          if (r.mounted) _onFrame(update);
+        },
+        onError: (Object _) {
+          if (r.mounted && !state.ready) state = state.copyWith(status: WorkspacesStatus.failed);
+        },
+      );
+      ref.onDispose(() => unawaited(sub.cancel()));
+      return const WorkspacesState(status: WorkspacesStatus.loading);
+    }
+
+    // AgentBox 极简容器（纯 agent-host，hasDsh == false）：通过 workspace/list 加载基线，
+    // 让目录浏览、添加/重命名/删除工作区在外部 Agent 模式下同样开箱可用。
+    final slimConn = _resolveSlimConnection(r);
+    _client = slimConn?.client;
+    _identity = null;
+    if (slimConn == null) return const WorkspacesState();
+    unawaited(_loadSlimBaseline(r, slimConn.client));
     return const WorkspacesState(status: WorkspacesStatus.loading);
+  }
+
+  HostConnection? _resolveSlimConnection(Ref r) {
+    final selected = r.watch(activeHostProvider);
+    final activeAsync = r.watch(activeConnectionProvider);
+    if (!activeAsync.isLoading && !activeAsync.hasError) {
+      final candidate = activeAsync.value;
+      if (candidate != null &&
+          !candidate.hasDsh &&
+          candidate.kind == selected.kind &&
+          (selected.isLocal || candidate.hostId == selected.id)) {
+        return candidate;
+      }
+    }
+    final agentsConn = r.watch(agentBackendsConnectionProvider);
+    if (agentsConn != null && !agentsConn.hasDsh) {
+      if (selected.isThisComputer || agentsConn.kind == selected.kind) {
+        return agentsConn;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _loadSlimBaseline(Ref r, DshClient client) async {
+    try {
+      final baseline = await client.listWorkspacesSnapshot();
+      if (!r.mounted || !identical(_client, client)) return;
+      _onFrame(baseline);
+    } catch (_) {
+      if (r.mounted && identical(_client, client) && !state.ready) {
+        state = state.copyWith(status: WorkspacesStatus.failed);
+      }
+    }
   }
 
   void _onFrame(WorkspaceUpdate update) {
@@ -186,7 +231,7 @@ class WorkspacesController extends Notifier<WorkspacesState> {
     if (!r.mounted) return result.workspace;
     _removed.remove(result.workspace.workspaceId);
     _upsert(result.workspace);
-    _emit();
+    _emit(status: WorkspacesStatus.ready);
     return result.workspace;
   }
 

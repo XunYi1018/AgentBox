@@ -341,13 +341,16 @@ async function importPortableProfile(dataRoot, { path = '', passphrase = '' } = 
 function classifyProcess(pid, name, cmdline) {
   if (pid === process.pid) return { category: 'host', label: 'AgentBox 引擎 (agent-host)' };
   const lc = `${name} ${cmdline}`.toLowerCase();
+  if (/dsh-go-agents\.js|agent-host/i.test(lc)) {
+    return { category: 'host', label: 'AgentBox 引擎 (agent-host)' };
+  }
   if (lc.includes('--remote-control') || lc.includes('remote-control')) {
     return { category: 'remote', label: 'Antigravity Remote Control' };
   }
   if (/\bagy\b|\bantigravity\b/.test(lc)) return { category: 'agent', label: 'Antigravity CLI' };
   if (/\bmcode\b|minimax/.test(lc)) return { category: 'agent', label: 'MiniMax Code' };
   if (/\bdsh\b|deepseek/.test(lc)) return { category: 'agent', label: 'DeepSeek Harness' };
-  if (/\bpi-acp\b|\bpi-coding-agent\b|\bpi\b/.test(lc)) return { category: 'agent', label: 'Pi Agent' };
+  if (/\bpi-acp\b|pi-coding-agent|(?:^|\/)pi(?:\s|$)/.test(lc)) return { category: 'agent', label: 'Pi Agent' };
   if (/\bclaude\b/.test(lc)) return { category: 'agent', label: 'Claude Code' };
   if (/\bcodex\b/.test(lc)) return { category: 'agent', label: 'Codex' };
   if (/mcp|mem-mcp-bridge|mi-browser/.test(lc)) return { category: 'mcp', label: 'MCP 服务进程' };
@@ -678,7 +681,7 @@ function createRemoteControlManager(dataRoot, getEnv) {
         }
 
         if (/\[agentbox\]|CLI version:|Address:|Headless auth|RemoteControl|remote-control-|Connection status:|Reconnection|WebChannel|Error|error:|failed/i.test(line) &&
-            !/Migration \[MIGRATION_ID_/.test(line)) {
+            !/Migration \[MIGRATION_ID_|file_watcher\.go:/.test(line)) {
           keyLines.push(line);
         }
       }
@@ -799,8 +802,8 @@ function createRemoteControlManager(dataRoot, getEnv) {
       dangerouslySkip,
     }, null, 2)}\n`, { mode: 0o600 });
 
-    // 轮询等待最多 5.5s，一旦日志确认 Connected 或进程退出立刻返回，避免前端卡在“正在握手连接”
-    for (let i = 0; i < 18; i++) {
+    // 轮询等待最多 9s（实测 agy 首次握手约 7~8s），一旦日志确认 Connected 或进程退出立刻返回
+    for (let i = 0; i < 30; i++) {
       await new Promise(r => setTimeout(r, 300));
       const snap = await status();
       if (!snap.running || snap.connectionState === 'connected' || snap.connectionState === 'auth-required') {

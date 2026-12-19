@@ -9,10 +9,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/agent_backend_state.dart' show activeAgentBackendProvider, agentChatProvider;
 import '../../state/connection_state.dart';
 import '../../state/deepseek_import_state.dart';
 import '../../state/sessions_state.dart';
 import '../../state/workspaces_state.dart';
+import '../shell/drawer/agent_session_list.dart' show agentSessionsProvider;
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/list_page_row.dart';
@@ -47,12 +49,27 @@ Future<Workspace?> addWorkspace(BuildContext context) async {
   }
 }
 
+String _normWorkspacePath(String path) {
+  final trimmed = path.trim();
+  return trimmed.length > 1 && trimmed.endsWith('/') ? trimmed.substring(0, trimmed.length - 1) : trimmed;
+}
+
 /// Conversation counts per workspace among the drawer's conversations.
 final workspaceCountsProvider = Provider<Map<String, int>>((ref) {
+  final workspaces = ref.watch(workspacesProvider).workspaces;
+  if (ref.watch(activeAgentBackendProvider) != null) {
+    // 只读本地缓存的外部 Agent 会话列表，绝不触发主机扫描/唤醒 ACP 进程。
+    final agentSessions = ref.watch(agentSessionsProvider(null).select((s) => s.sessions));
+    final byPath = <String, int>{};
+    for (final s in agentSessions) {
+      if (s.cwd.isEmpty) continue;
+      final key = _normWorkspacePath(s.cwd);
+      byPath[key] = (byPath[key] ?? 0) + 1;
+    }
+    return {for (final w in workspaces) w.workspaceId: byPath[_normWorkspacePath(w.path)] ?? 0};
+  }
   final visible = [for (final s in ref.watch(sessionsProvider).value ?? const <SessionSummary>[]) s.sessionId];
-  return {
-    for (final w in ref.watch(workspacesProvider).workspaces) w.workspaceId: workspaceConversationCount(w, visible),
-  };
+  return {for (final w in workspaces) w.workspaceId: workspaceConversationCount(w, visible)};
 });
 
 /// 「N 个对话」, or 「没有对话」.
@@ -363,5 +380,9 @@ Future<String?> askGroupName(BuildContext context) => showTextPrompt(
 /// there on the first message).
 void startConversationIn(WidgetRef ref, String workspaceId) {
   unawaited(ref.read(workspacePrefsProvider.notifier).select(workspaceId));
-  ref.read(currentSessionProvider.notifier).select(null);
+  if (ref.read(activeAgentBackendProvider) != null) {
+    unawaited(ref.read(agentChatProvider.notifier).newChat());
+  } else {
+    ref.read(currentSessionProvider.notifier).select(null);
+  }
 }

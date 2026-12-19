@@ -22,7 +22,8 @@ flowchart TB
       M2["agentbox-migrations.js (Schema 版本迁移守卫 + CLI 锁版策略)"]
       M3["ecosystem.js (多 Agent 插件/Skills/MCP 统一管理)"]
       M4["agentbox-ops.js (快照漫游 / 进程看板 / Remote Control / MCP 体检 / CLI 中心)"]
-      M5["agents/hub.js + vendor/* (上游 ACP/Native 会话引擎 — 保持上游结构)"]
+      M5["agentbox-workspaces.js (独立工作区注册表 + 目录浏览 Typert RPC)"]
+      M6["agents/hub.js + vendor/* (上游 ACP/Native 会话引擎 — 保持上游结构)"]
     end
     subgraph UserSpace["用户永久数据层 (/root & /usr/local — 升级永不覆盖)"]
       U1["/usr/local/bin/{agy,mcode,dsh,pi,...} + agy.old"]
@@ -43,6 +44,7 @@ flowchart TB
   M1 --> M3
   M1 --> M4
   M1 --> M5
+  M1 --> M6
 ```
 
 ---
@@ -53,7 +55,7 @@ flowchart TB
 
 | 上游文件 | AgentBox 挂载点 | 作用 |
 |---|---|---|
-| `runtime/agent-host/lib/server.js` | `runAgentBoxMigrations(dataRoot, ...)`（1 行）、`opsRoutes.handle(...)`（1 行）、`ecosystemRoutes.handle(...)`（1 行）、`opsRoutes.dispose()`（1 行） | 启动迁移守卫、运维增强路由、生态管理路由、退出清理 |
+| `runtime/agent-host/lib/server.js` | `runAgentBoxMigrations(dataRoot, ...)`（1 行）、`workspaceRoutes.handle(...)`（1 行）、`opsRoutes.handle(...)`（1 行）、`ecosystemRoutes.handle(...)`（1 行）、`opsRoutes.dispose()`（1 行） | 启动迁移守卫、独立工作区/目录浏览 RPC、运维增强路由、生态管理路由、退出清理 |
 | `runtime/agent-host/lib/agents/agent-install.js` | `installAgy()` 覆盖前复制 `/usr/local/bin/agy` → `agy.old` | 升级失败一键回滚保护 |
 | `packages/dsh_client/lib/dsh_client.dart` | `export 'src/ecosystem_api.dart';`、`export 'src/agentbox_ops_api.dart';` | 导出 AgentBox 客户端 API |
 | `app/lib/runtime/runtime_bridge.dart` & `runtime_state.dart` | Root 模式 / 宿主桥 / 宿主安全审计 / 容器脱敏导出 MethodChannel 封装 | Flutter ↔ Kotlin 原生能力桥 |

@@ -17,6 +17,7 @@ import { AGENTS_CHANNEL_PATH, createAgentRoutes } from './agents/routes.js';
 import { createCompatLlmRoutes } from './compat-llm.js';
 import { runAgentBoxMigrations } from './agentbox-migrations.js';
 import { createAgentBoxOpsRoutes } from './agentbox-ops.js';
+import { createAgentBoxWorkspaceRoutes } from './agentbox-workspaces.js';
 import { createAgentBoxMcpProvider, createEcosystemRoutes, wrapBuiltinMcpProvider } from './ecosystem.js';
 import { createTerminalRoutes, TERMINAL_WS_PATH } from './terminal.js';
 
@@ -94,6 +95,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
     error,
     resolveEnv: () => cliEnv.resolve().then(r => r?.env ?? process.env),
   });
+  const workspaceRoutes = createAgentBoxWorkspaceRoutes({ dataRoot, send, readJson });
   const terminalRoutes = createTerminalRoutes({
     send,
     readJson,
@@ -132,7 +134,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
       send(res, 200, {
         name: 'dsh-go-agent-host',
         version: VERSION,
-        features: { terminal: true, packageManager: true, phoneMcp: true, ecosystem: true, agentboxOps: true },
+        features: { terminal: true, packageManager: true, phoneMcp: true, ecosystem: true, agentboxOps: true, workspaces: true },
       });
       return;
     }
@@ -140,6 +142,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
     if (url.pathname === GATEWAY_PATH) return gateway.handle(req, res, url, { send, readJson, error });
     if (url.pathname === DSH_PATH) return dshRoute(req, res);
     if (await compatRoutes.handle(req, res, url.pathname, url)) return;
+    if (await workspaceRoutes.handle(req, res, url.pathname, url)) return;
     if (await opsRoutes.handle(req, res, url.pathname, url)) return;
     if (await ecosystemRoutes.handle(req, res, url.pathname, url)) return;
     if (await terminalRoutes.handle(req, res, url.pathname, url)) return;

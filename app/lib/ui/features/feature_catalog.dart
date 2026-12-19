@@ -407,7 +407,7 @@ final featureSections = <FeatureSection>[
       summary: (l10n) => l10n.catalogWorkspacesSummary,
       icon: AppIcons.workspace,
       tile: FeatureKind.workspace,
-      requiresDsh: true,
+      requiresDsh: false,
       native: (_) => const WorkspacesPage(),
     ),
     FeatureItem.localized(
