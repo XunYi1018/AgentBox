@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../state/agent_backend_state.dart';
 import '../state/connection_state.dart';
 import '../state/hosts_state.dart';
 import '../state/phone_state.dart' show phoneChannelProvider;
@@ -730,6 +731,7 @@ final companionSessionFilterProvider = Provider<bool Function(HostRef host, Stri
 /// person asking her is the go-ahead. A computer's sessions never get it.
 final companionLocalSessionIdsProvider = Provider<Set<String>>((ref) {
   if (ref.watch(activeHostProvider) != HostRef.local ||
+      !ref.watch(activeHostHasNativeDshProvider) ||
       ref.watch(companionModeProvider) == CompanionMode.light) {
     return const {};
   }

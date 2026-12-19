@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dsh_client/dsh_client.dart' show hostTerminalOwner;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -26,6 +27,7 @@ import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../terminal/terminal_page.dart';
 import '../web/local_web_screen.dart';
 import 'engine_status.dart';
 import 'engine_capabilities.dart';
@@ -33,6 +35,7 @@ import 'file_sharing_settings.dart';
 import 'linux_section.dart';
 import 'local_uninstall.dart';
 import 'reset_outcome.dart';
+import 'root_container_section.dart';
 import 'root_maintenance_banner.dart';
 import 'log_view.dart';
 import 'workspace_recovery_settings.dart';
@@ -101,17 +104,26 @@ class EngineScreen extends ConsumerWidget {
     final missing = status.runtimeMissing;
 
     return AppPage(
-      title: l10n.phoneEngineTitle,
+      title: status.isSlimRuntime ? '容器与引擎' : l10n.phoneEngineTitle,
       actions: [
-        GlassIconButton(
-          icon: AppIcons.webApp,
-          tooltip: l10n.commonWeb,
-          onPressed: status.phase == RuntimePhase.running ? () => _push(context, const LocalWebScreen()) : null,
-        ),
+        if (status.isSlimRuntime)
+          GlassIconButton(
+            icon: AppIcons.terminal,
+            tooltip: '容器终端',
+            onPressed: status.phase == RuntimePhase.running
+                ? () => _push(context, const TerminalPage(sessionId: hostTerminalOwner))
+                : null,
+          )
+        else
+          GlassIconButton(
+            icon: AppIcons.webApp,
+            tooltip: l10n.commonWeb,
+            onPressed: status.phase == RuntimePhase.running ? () => _push(context, const LocalWebScreen()) : null,
+          ),
       ],
       hero: PageHero(
         leading: EngineRing(tone: view.tone),
-        title: l10n.phoneEngineLocal,
+        title: status.isSlimRuntime ? 'AgentBox 容器' : l10n.phoneEngineLocal,
         subtitle: AnimatedSwitcher(
           duration: AppMotion.of(context, AppMotion.standard),
           layoutBuilder: (current, previous) =>
@@ -126,10 +138,16 @@ class EngineScreen extends ConsumerWidget {
         ),
         // Leading letters keep the figures whole (a bare number would be read
         // as "number + unit").
-        stats: [
-          (status.dshVersion == null ? '—' : 'v${status.dshVersion}', 'DSH'),
-          (status.nodeVersion == null ? '—' : 'v${status.nodeVersion}', 'Node.js'),
-        ],
+        stats: status.isSlimRuntime || status.dshVersion == 'unbundled'
+            ? [
+                (status.distro ?? 'Debian Slim', 'Linux 底座'),
+                (status.nodeVersion == null ? '—' : 'v${status.nodeVersion}', 'Node.js'),
+                (executionModeLabel(status.currentExecutionMode), '运行模式'),
+              ]
+            : [
+                (status.dshVersion == null ? '—' : 'v${status.dshVersion}', 'DSH'),
+                (status.nodeVersion == null ? '—' : 'v${status.nodeVersion}', 'Node.js'),
+              ],
       ),
       slivers: [
         SliverList.list(
@@ -139,6 +157,7 @@ class EngineScreen extends ConsumerWidget {
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 child: EngineActions(phase: status.phase),
               ),
+            const RootContainerSection(),
             // iOS gives each run a new Environment, so only HarmonyOS has this limit.
             if (ref.watch(operatingSystemProvider) == 'ohos' && !missing)
               Padding(

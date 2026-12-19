@@ -37,6 +37,7 @@ import '../chat/agent/agent_mark.dart';
 import '../chat/agent/agent_mode_sheet.dart' show agentModeSubtitle;
 import '../chat/agent/agent_model_sheet.dart' show agentShortModel;
 import '../chat/model_sheet.dart' show effortLabel;
+import '../common/app_dialog.dart';
 import '../common/list_page_row.dart';
 import '../common/page_hero.dart';
 import '../common/risk_notice.dart';
@@ -48,6 +49,7 @@ import '../providers/provider_widgets.dart' show ProviderDot;
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../workspace/text_prompt.dart';
 import 'agent_api_keys_page.dart';
 import 'agent_custom_page.dart';
 import 'agent_inventory_pages.dart';
@@ -69,28 +71,96 @@ import 'model_channels_page.dart';
   return (StatusTone.ok, l10n.agentBackendReady);
 }
 
-/// The agents the Host can install (again) itself; agy only on Linux, which
-/// the Host says when asked.
-const _installable = {'claude', 'codex', 'acp:pi', 'acp:agy'};
+/// AgentBox 内置支持自由安装/升级/切换版本/卸载的全部主流 Agent。
+const _installable = {
+  'acp:dsh',
+  'acp:mcode',
+  'claude',
+  'codex',
+  'acp:pi',
+  'acp:opencode',
+  'acp:gemini',
+  'acp:qwen',
+  'acp:agy',
+};
 
-/// Whether the Host can install or update [backend] automatically.
+/// Whether the Host can install, update, switch version or uninstall [backend].
 bool agentBackendCanInstall(AgentBackendInfo backend) =>
-    _installable.contains(backend.id) || backend.installVersion != null;
+    backend.installManageable || _installable.contains(backend.id) || backend.installVersion != null;
 
-/// Installs [backend] on the active Host and says how it went, if whoever
-/// asked is still on screen (the install itself carries on either way).
-Future<void> installAgentWithNotice(BuildContext context, WidgetRef ref, AgentBackendInfo backend) async {
+/// Installs or updates [backend] on the active Host (optional [version], defaults to `latest`).
+Future<void> installAgentWithNotice(
+  BuildContext context,
+  WidgetRef ref,
+  AgentBackendInfo backend, {
+  String? version,
+}) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   final l10n = context.l10n;
-  final failure = await ref.read(agentInstallsProvider.notifier).install(backend);
+  final failure = await ref.read(agentInstallsProvider.notifier).install(backend, version: version);
   if (!context.mounted) return;
   if (failure == null) Feel.finished();
   messenger?.showSnackBar(
     SnackBar(
       content: Text(
-        failure == null ? l10n.agentBackendInstalled(backend.label) : l10n.agentBackendInstallFailed(failure),
+        failure == null
+            ? (version != null && version.isNotEmpty
+                ? '${backend.label} ($version) 安装完成'
+                : l10n.agentBackendInstalled(backend.label))
+            : l10n.agentBackendInstallFailed(failure),
       ),
     ),
+  );
+}
+
+/// 弹窗指定版本号安装/回退 Agent（例如 `latest`、`0.3.0-rc.4`、`next`）。
+Future<void> showAgentVersionInstallDialog(
+  BuildContext context,
+  WidgetRef ref,
+  AgentBackendInfo backend,
+) async {
+  final version = await showTextPrompt(
+    context,
+    title: '安装指定版本 · ${backend.label}',
+    initial: backend.version ?? 'latest',
+    hint: '输入版本号或 dist-tag（如 latest、0.3.0-rc.4）',
+    maxLength: 64,
+  );
+  if (version == null || version.trim().isEmpty || !context.mounted) return;
+  await installAgentWithNotice(context, ref, backend, version: version.trim());
+}
+
+/// 二次确认后卸载指定 Agent。
+Future<void> uninstallAgentWithNotice(
+  BuildContext context,
+  WidgetRef ref,
+  AgentBackendInfo backend,
+) async {
+  final confirmed = await showAppDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: Text('卸载 ${backend.label}？'),
+      content: Text('将从容器移除 ${backend.installPackage ?? backend.label}。历史对话与配置目录保留，可随时重新安装。'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: DshColors.of(dialog).danger,
+            foregroundColor: DshColors.of(dialog).onDanger,
+          ),
+          onPressed: () => Navigator.pop(dialog, true),
+          child: const Text('确认卸载'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final failure = await ref.read(agentInstallsProvider.notifier).uninstall(backend);
+  if (!context.mounted) return;
+  if (failure == null) Feel.finished();
+  messenger?.showSnackBar(
+    SnackBar(content: Text(failure == null ? '已卸载 ${backend.label}' : '卸载失败：$failure')),
   );
 }
 
@@ -188,6 +258,8 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
     final signIn = agentSignInSummary(l10n, backend, keys: keys);
     final progress = ref.watch(agentInstallsProvider)[_id];
     final installing = progress != null;
+    final updates = ref.watch(agentUpdatesProvider);
+    final updateInfo = updates.items[_id];
     final (tone, state) = agentBackendStatus(l10n, backend, installing: installing);
     final keyHint = agentApiKeyHint(l10n, _id);
     final channels = ref.watch(modelChannelsProvider).value;
@@ -306,11 +378,22 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
                   children: [
                     ListPageRow(
                       icon: AppIcons.download,
-                      title: installing ? state : l10n.agentSettingsInstall,
-                      subtitle: installing && progress.isNotEmpty ? progress : l10n.agentsInstallHint(backend.label),
+                      title: installing ? state : '安装最新版 (${backend.label})',
+                      subtitle: installing && progress.isNotEmpty
+                          ? progress
+                          : (backend.installPackage != null
+                              ? '将自动安装 ${backend.installPackage}@latest'
+                              : l10n.agentsInstallHint(backend.label)),
                       trailing: installing ? const AgentRowSpinner() : null,
                       chevron: false,
-                      onTap: installing ? null : () => unawaited(installAgentWithNotice(context, ref, backend)),
+                      onTap: installing ? null : () => unawaited(installAgentWithNotice(context, ref, backend, version: 'latest')),
+                    ),
+                    ListPageRow(
+                      icon: AppIcons.configure,
+                      title: '安装指定版本',
+                      subtitle: '可指定精确 semver 版本号或 rc / next 标签',
+                      chevron: true,
+                      onTap: installing ? null : () => unawaited(showAgentVersionInstallDialog(context, ref, backend)),
                     ),
                   ],
                 )
@@ -378,19 +461,87 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
               _NewChatDefaults(backendId: _id, label: backend.label),
               AgentInventoryCard(backendId: _id),
               ListPageCard(
+                title: '版本与生命周期管理',
                 children: [
-                  ListPageRow(icon: AppIcons.info, title: l10n.commonVersion, value: backend.version ?? '—'),
-                  // Only a missing or too-old agent: installing pins DSH Go's version, which
-                  // would take a newer one the host already has back down.
-                  if (_installable.contains(_id) && (installing || backend.stale))
+                  ListPageRow(
+                    icon: AppIcons.info,
+                    title: l10n.commonVersion,
+                    subtitle: [
+                      if (backend.installPackage != null) backend.installPackage!,
+                      if (updateInfo?.latestVersion != null)
+                        updateInfo!.updateAvailable
+                            ? '可更新至 v${updateInfo.latestVersion}'
+                            : '已是最新版本 (v${updateInfo.latestVersion})',
+                    ].where((s) => s.isNotEmpty).join(' · '),
+                    value: backend.version ?? '—',
+                  ),
+                  if (canInstall) ...[
                     ListPageRow(
+                      key: ValueKey('agent-check-update-$_id'),
                       icon: AppIcons.refresh,
-                      title: installing ? l10n.agentSettingsUpdating : l10n.agentSettingsUpdate,
-                      subtitle: installing && progress.isNotEmpty ? progress : l10n.agentSettingsUpdateHint,
+                      title: updates.checking ? '正在检查远端版本…' : '检查更新',
+                      subtitle: updateInfo?.error != null
+                          ? '检查失败：${updateInfo!.error}'
+                          : '从 npm 源拉取最新版本信息（不依赖 App 发版）',
+                      trailing: updates.checking ? const AgentRowSpinner() : null,
+                      chevron: false,
+                      onTap: updates.checking
+                          ? null
+                          : () async {
+                              final messenger = ScaffoldMessenger.maybeOf(context);
+                              final err = await ref.read(agentUpdatesProvider.notifier).check(backend: _id);
+                              if (!context.mounted) return;
+                              final info = ref.read(agentUpdatesProvider).items[_id];
+                              messenger?.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    err != null
+                                        ? '检查更新失败：$err'
+                                        : info?.updateAvailable == true
+                                            ? '发现新版本：v${info!.latestVersion}'
+                                            : (info?.latestVersion != null
+                                                ? '当前已是最新版本（v${info!.latestVersion}）'
+                                                : '检查完成'),
+                                  ),
+                                ),
+                              );
+                            },
+                    ),
+                    ListPageRow(
+                      key: ValueKey('agent-update-latest-$_id'),
+                      icon: AppIcons.download,
+                      title: installing
+                          ? l10n.agentSettingsUpdating
+                          : (updateInfo?.updateAvailable == true
+                              ? '更新到 v${updateInfo!.latestVersion}'
+                              : '更新 / 重装最新版 (latest)'),
+                      subtitle: installing && progress.isNotEmpty
+                          ? progress
+                          : '立即在容器内更新至上游最新 release 版本',
                       trailing: installing ? const AgentRowSpinner() : null,
                       chevron: false,
-                      onTap: installing ? null : () => unawaited(installAgentWithNotice(context, ref, backend)),
+                      onTap: installing
+                          ? null
+                          : () => unawaited(installAgentWithNotice(context, ref, backend, version: 'latest')),
                     ),
+                    ListPageRow(
+                      key: ValueKey('agent-install-version-$_id'),
+                      icon: AppIcons.configure,
+                      title: '安装指定版本 / 回退版本',
+                      subtitle: '手动输入版本号或 dist-tag（如 0.3.0-rc.4、latest）',
+                      chevron: true,
+                      onTap: installing ? null : () => unawaited(showAgentVersionInstallDialog(context, ref, backend)),
+                    ),
+                    ListPageRow(
+                      key: ValueKey('agent-uninstall-$_id'),
+                      icon: AppIcons.close,
+                      title: '卸载 ${backend.label}',
+                      subtitle: '移除该 CLI/SDK 包并释放容器磁盘空间',
+                      danger: true,
+                      chevron: false,
+                      onTap: installing ? null : () => unawaited(uninstallAgentWithNotice(context, ref, backend)),
+                    ),
+                  ],
                 ],
               ),
               gap,

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart' show MissingPluginException, appFlavor;
+import 'package:flutter/services.dart' show appFlavor;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -349,9 +349,12 @@ class AppUpdateController extends Notifier<AppUpdateState> {
   /// one, or a check that started before it, can't change what it works on.
   int _run = 0;
 
+  /// AgentBox 独立分支禁用官方上游更新检查。
+  static const _disabled = true;
+
   /// What a check on the beta channel calls itself: the installed version,
   /// build and ABI once the native side said them.
-  String _userAgent = updaterUserAgent(version: AppInfo.version.split('+').first);
+  final String _userAgent = updaterUserAgent(version: AppInfo.version.split('+').first);
 
   bool get _noticeOnly => ref.read(operatingSystemProvider) == 'ohos';
 
@@ -364,81 +367,30 @@ class AppUpdateController extends Notifier<AppUpdateState> {
   AppUpdateState build() {
     ref.onDispose(() => _cancel?.cancel());
     _loading = _load();
-    if (_noticeOnly) {
-      return AppUpdateState(
-        current: AppVersion.tryParse(AppInfo.version) ?? const AppVersion(0, 0, 0),
-        installable: false,
-        noticeOnly: true,
-      );
-    }
-    return AppUpdateState(current: AppVersion.tryParse(AppInfo.version) ?? const AppVersion(0, 0, 0));
+    // AgentBox 独立分支禁用上游官方 dsh-Go 自动更新检查，避免误装官方包或访问上游发布源。
+    return AppUpdateState(
+      current: AppVersion.tryParse(AppInfo.version) ?? const AppVersion(0, 0, 0),
+      loaded: true,
+      installable: false,
+      noticeOnly: false,
+      autoCheck: false,
+    );
   }
 
   /// Completes once preferences, the installed version and startup cleanup are ready.
   Future<void> get ready => _loading;
 
   Future<void> _load() async {
-    final SharedPreferences prefs;
-    try {
-      prefs = await SharedPreferences.getInstance();
-    } catch (_) {
-      return; // No preferences (widget tests): stay unloaded, nothing automatic.
+    if (_disabled) {
+      state = state.copyWith(loaded: true, installable: false, noticeOnly: false, autoCheck: false);
+      return;
     }
+    final prefs = await SharedPreferences.getInstance();
     if (_noticeOnly) {
       await _loadNotice(prefs);
       return;
     }
-    InstalledApp? app;
-    var installable = true;
-    try {
-      app = await _installer.installedApp();
-    } on MissingPluginException {
-      // No APK installer on this build (HarmonyOS, desktop): no updates here.
-      installable = false;
-    } catch (_) {
-      // Native side failed: fall back to the compiled-in version.
-    }
-    if (!ref.mounted) return;
-    _prefs = prefs;
-    if (app?.versionName case final name?) {
-      _userAgent = updaterUserAgent(version: name, build: app?.versionCode, abi: app?.androidAbi ?? app?.abi);
-    }
-    final isDesktopUpdater = app?.abi == desktopAssetKey;
-    final current = AppVersion.tryParse(app?.versionName)?.withBuild(isDesktopUpdater ? null : app?.versionCode) ??
-        (isDesktopUpdater ? state.current.withBuild(null) : state.current);
-    final flavor = isDesktopUpdater
-        ? null
-        : (ApkFlavor.fromName(ref.read(updateFlavorNameProvider)) ?? ApkFlavor.fromAbi(app?.abi));
-    ReleaseInfo? cached;
-    try {
-      final raw = prefs.getString(_latestKey);
-      if (raw != null) cached = parseUpdateManifest(jsonDecode(raw));
-    } catch (_) {}
-    final latest = cached != null && cached.version.isNewerThan(current) ? cached : null;
-    if (latest == null) {
-      // Updated (or nothing pending): drop the offer and any leftover APK.
-      unawaited(prefs.remove(_latestKey));
-      // A new download must not race this walk and have its verified APK deleted.
-      await _cleanDownloads();
-      if (!ref.mounted) return;
-    }
-    int? ms(String key) => prefs.getInt(key);
-    state = state.copyWith(
-      loaded: true,
-      installable: installable,
-      desktopInstaller: isDesktopUpdater,
-      autoCheck: prefs.getBool(_autoKey) ?? true,
-      current: current,
-      flavor: flavor,
-      skippedVersion: () => prefs.getString(_skippedKey),
-      lastCheckedAt: ms(_checkedKey) == null ? null : DateTime.fromMillisecondsSinceEpoch(ms(_checkedKey)!),
-      latest: () => latest,
-      check: latest != null ? UpdateCheckPhase.available : UpdateCheckPhase.idle,
-      patchFailedVersion: () => prefs.getString(_patchFailedKey),
-    );
-    // No Android APK installer on this build: there is no privileged self-update journal to read.
-    if (installable && !isDesktopUpdater) await reconcileSelfUpdate();
-    if (ref.mounted && !isDesktopUpdater) unawaited(_hashIfPatched());
+    await _cleanDownloads();
   }
 
   void selectInstallRoute(UpdateInstallRoute route) {

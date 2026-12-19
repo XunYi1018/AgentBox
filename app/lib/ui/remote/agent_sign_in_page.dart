@@ -29,6 +29,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../runtime/runtime_state.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/agent_channel_switch.dart';
 import '../../state/agent_settings_state.dart';
@@ -144,14 +145,19 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
   String? _codeError;
   var _submitting = false;
   String? _opened;
+  /// MiniMax Code 账号区域（'cn' 国内版 minimax.cn / 'global' 国际版 minimax.io）。
+  var _mcodeRegion = 'cn';
   late final AppLifecycleListener _lifecycle;
 
   String get _id => widget.backendId;
 
   /// The command that signs it in on the Host; an older Host has no status for Claude Code.
-  String? get _command => switch (_view?.command) {
-    final command? when command.isNotEmpty => command,
-    _ => _id == 'claude' ? 'claude login' : null,
+  String? get _command => switch (_id) {
+    'acp:mcode' => 'mcode login --no-browser --region $_mcodeRegion',
+    _ => switch (_view?.command) {
+      final command? when command.isNotEmpty => command,
+      _ => _id == 'claude' ? 'claude login' : null,
+    },
   };
 
   @override
@@ -253,7 +259,11 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
       _tail = const [];
       _codeError = null;
     });
-    final login = _login = _channel!.loginBackend(_id, force: force);
+    final login = _login = _channel!.loginBackend(
+      _id,
+      force: force,
+      provider: _id == 'acp:mcode' ? _mcodeRegion : null,
+    );
     try {
       _apply(await login);
     } on DshRemoteException catch (error) {
@@ -448,8 +458,37 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
     _openBrowser();
   }
 
-  void _openBrowser() =>
-      unawaited(launchUrl(Uri.parse(_job!.url!), mode: LaunchMode.externalApplication).catchError((_) => false));
+  void _copyUrl() {
+    final url = _job?.url;
+    if (url == null || url.isEmpty) return;
+    Feel.tick();
+    unawaited(Clipboard.setData(ClipboardData(text: url)));
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('已复制登录链接，可粘贴到浏览器中打开')));
+    }
+  }
+
+  void _openBrowser() {
+    final raw = _job?.url;
+    if (raw == null || raw.isEmpty) return;
+    final uri = Uri.parse(raw);
+    unawaited(() async {
+      // 优先通过原生定向拉起系统默认外部浏览器，确保复用浏览器中已登录的 Google / MiniMax 等账号。
+      var opened = await ref.read(runtimeBridgeProvider).openExternalBrowser(raw);
+      if (!opened) {
+        opened = await launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false);
+      }
+      if (!opened && mounted) {
+        await Clipboard.setData(ClipboardData(text: raw));
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(const SnackBar(content: Text('未能自动打开外部浏览器，已复制登录链接，请粘贴到默认浏览器打开')));
+      }
+    }());
+  }
 
   /// Back from the browser: what was just copied there, when it is the code
   /// (or agy's callback URL), goes in the field. Never submitted, never read
@@ -459,7 +498,11 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
     if (!_pasting || _submitting || ref.read(operatingSystemProvider) == 'ohos') return;
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim() ?? '';
     final plain = text.isNotEmpty && !text.contains(RegExp(r'\s'));
-    final callback = text.contains('antigravity.google/oauth-callback') && text.length < 4096;
+    final callback =
+        text.length < 4096 &&
+        (text.contains('antigravity.google/oauth-callback') ||
+            text.contains('code=4/') ||
+            text.contains('code=4%2F'));
     // Google's codes start 4/; Claude's page shows code#state.
     final code =
         text.length < 512 &&
@@ -564,11 +607,42 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
     const gap = SizedBox(height: 24);
 
     final methods = <Widget>[
+      if (account && _id == 'acp:mcode')
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          child: Row(
+            children: [
+              const Icon(AppIcons.openExternal, size: 18),
+              const SizedBox(width: 12),
+              const Expanded(child: Text('MiniMax 账号区域')),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'cn', label: Text('国内 (.cn)')),
+                  ButtonSegment(value: 'global', label: Text('国际 (.io)')),
+                ],
+                selected: {_mcodeRegion},
+                onSelectionChanged: idle
+                    ? (sel) {
+                        Feel.tick();
+                        setState(() => _mcodeRegion = sel.first);
+                      }
+                    : null,
+                showSelectedIcon: false,
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
+        ),
       if (account)
         ListPageRow(
           icon: AppIcons.account,
           title: !paste
-              ? l10n.agentApiKeyUseAccount
+              ? (_id == 'acp:mcode'
+                  ? '用 MiniMax 账号登录（${_mcodeRegion == 'cn' ? '国内版' : '国际版'}）'
+                  : l10n.agentApiKeyUseAccount)
               : _id == 'claude'
               ? l10n.agentSignInClaude
               : l10n.agentSignInGoogle,
@@ -609,7 +683,7 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
           onTap: idle ? () => unawaited(_openKeys()) : null,
         ),
       // Last: the way that needs the Host's own terminal.
-      if (paste)
+      if (paste || _id == 'acp:mcode')
         ListPageRow(
           icon: AppIcons.terminal,
           title: l10n.agentSignInTerminal,
@@ -722,7 +796,13 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
     final message = theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant);
     Widget actions(List<Widget> children) => Padding(
       padding: const EdgeInsets.only(top: 14),
-      child: Row(mainAxisAlignment: MainAxisAlignment.end, spacing: 8, children: children),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 6,
+        children: children,
+      ),
     );
     final cancel = TextButton(onPressed: () => unawaited(_cancel()), child: Text(l10n.commonCancel));
     return switch (flow) {
@@ -774,10 +854,13 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
               ),
             ),
           ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 8,
+            runSpacing: 6,
             children: [
+              TextButton(onPressed: _submitting ? null : _copyUrl, child: const Text('复制链接')),
               cancel,
               FilledButton(
                 focusNode: _done,
@@ -821,6 +904,7 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
             style: theme.textTheme.labelSmall?.copyWith(color: _copied ? scheme.primary : colors.textTertiary),
           ),
           actions([
+            TextButton(onPressed: _copyUrl, child: const Text('复制链接')),
             cancel,
             FilledButton.icon(
               onPressed: _openPage,

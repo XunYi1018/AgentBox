@@ -944,11 +944,10 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     ),
   );
 
-  /// Light or full (docs/design/companion.md §7). Until the person picks one:
-  /// full when a host is connected, light otherwise.
+  /// Light/多模型直连 or Full（原生 DSH 引擎）。纯 AgentBox 容器无原生 `dsh web`，自动使用多模型直连模式。
   bool get _light {
     final mode = ref.read(companionModeProvider);
-    return mode == CompanionMode.light || (mode == null && ref.read(activeConnectionProvider).value == null);
+    return mode == CompanionMode.light || ref.read(activeConnectionProvider).value?.hasDsh != true;
   }
 
   Future<void> _loadHint() async {
@@ -1495,7 +1494,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     final store = _store;
     if (store == null || !await companionAdaptAuto()) return;
     // Nothing to ask with: the menu says how to get it.
-    if (!ref.read(settingsProvider).companionMind.configured) return;
+    if (!ref.read(companionEffectiveMindProvider).configured) return;
     final fingerprint = await companionMocFingerprint(store.pack, probe) ?? probe.moc;
     if (await companionAdaptTried(fingerprint)) return;
     // Nothing goes out on its own until the person has said yes once.
@@ -1542,7 +1541,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     final probe = _probe;
     if (store == null || probe == null || _adapting) return;
     final l10n = context.l10n;
-    final mind = ref.read(settingsProvider).companionMind;
+    final mind = ref.read(companionEffectiveMindProvider);
     if (!mind.configured) {
       _say(l10n.companionAdaptNoKey);
       return;
@@ -2164,7 +2163,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     final persona = ref.read(companionPersonaProvider);
     final name = ref.read(companionNameProvider) ?? _character.name;
     final locale = context.l10n.localeName;
-    final mind = ref.read(settingsProvider).companionMind;
+    final mind = ref.read(companionEffectiveMindProvider);
     if (!mind.configured) return;
     final client = ref.read(companionLightClientProvider)();
     try {
@@ -2812,7 +2811,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       CompanionHostError(hostFailure: CompanionHostFailure.modelUnavailable) => l10n.companionHostModelUnavailable,
       CompanionHostError(hostFailure: CompanionHostFailure.unavailable) => l10n.companionHostUnavailable,
       CompanionLightError(:final failure) =>
-        companionLightFailureText(l10n, failure, ref.read(settingsProvider).companionMind) ??
+        companionLightFailureText(l10n, failure, ref.read(companionEffectiveMindProvider)) ??
             l10n.companionSendFailed,
       DshRemoteException(code: 'companion/agent-retry-closed') => l10n.companionAgentRetryClosed,
       DshRemoteException(code: 'companion/phone-run-stopped') => l10n.companionPhoneRunStopped,
@@ -3487,6 +3486,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
 
   void _chooseMode() {
     final l10n = context.l10n;
+    final hasNativeDsh = ref.read(activeConnectionProvider).value?.hasDsh == true;
     final light = _light;
     unawaited(
       showAppSheet<void>(
@@ -3501,25 +3501,31 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
               SheetGroup(
                 margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                 children: [
-                  for (final (mode, icon, title, hint) in [
-                    (
-                      CompanionMode.light,
-                      AppIcons.engineStarting,
-                      l10n.companionModeLight,
-                      l10n.companionModeLightHint,
-                    ),
-                    (CompanionMode.full, AppIcons.engine, l10n.companionModeFull, l10n.companionModeFullHint),
-                  ])
+                  SettingsTile(
+                    icon: AppIcons.engineStarting,
+                    tinted: false,
+                    title: hasNativeDsh ? l10n.companionModeLight : '多模型直连（容器 Agent / 任意 API）',
+                    subtitle: hasNativeDsh
+                        ? l10n.companionModeLightHint
+                        : '直接复用容器内已登录 Agent，或连接任意 OpenAI / Anthropic / Gemini / MiniMax / 本地模型',
+                    chevron: false,
+                    trailing: light ? const Icon(AppIcons.selected, size: 20) : null,
+                    onTap: () {
+                      Navigator.of(sheet).pop();
+                      unawaited(ref.read(companionModeProvider.notifier).choose(CompanionMode.light));
+                    },
+                  ),
+                  if (hasNativeDsh)
                     SettingsTile(
-                      icon: icon,
+                      icon: AppIcons.engine,
                       tinted: false,
-                      title: title,
-                      subtitle: hint,
+                      title: l10n.companionModeFull,
+                      subtitle: l10n.companionModeFullHint,
                       chevron: false,
-                      trailing: (mode == CompanionMode.light) == light ? const Icon(AppIcons.selected, size: 20) : null,
+                      trailing: !light ? const Icon(AppIcons.selected, size: 20) : null,
                       onTap: () {
                         Navigator.of(sheet).pop();
-                        unawaited(ref.read(companionModeProvider.notifier).choose(mode));
+                        unawaited(ref.read(companionModeProvider.notifier).choose(CompanionMode.full));
                       },
                     ),
                 ],
@@ -4242,7 +4248,11 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
             icon: light ? AppIcons.engineStarting : AppIcons.engine,
             tint: 1,
             title: l10n.companionMenuMode,
-            value: Text(light ? l10n.companionModeLight : l10n.companionModeFull),
+            value: Text(
+              light
+                  ? (ref.watch(activeConnectionProvider).value?.hasDsh == true ? l10n.companionModeLight : '多模型直连')
+                  : l10n.companionModeFull,
+            ),
             onTap: () => run(_chooseMode),
           ),
           if (light || _sessionId != null)
@@ -4259,7 +4269,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
                 ),
                 child: Text(
                   light
-                      ? companionMindLabel(l10n, ref.watch(settingsProvider.select((s) => s.companionMind)))
+                      ? companionMindLabel(l10n, ref.watch(companionEffectiveMindProvider))
                       : modelShortName(ref.read(chatProvider(_sessionId!)).model, null),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,

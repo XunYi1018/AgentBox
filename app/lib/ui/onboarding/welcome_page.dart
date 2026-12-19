@@ -7,12 +7,8 @@ import '../fx/metal/metal_text.dart';
 import '../shell/brand_mark.dart';
 import '../theme/theme.dart';
 import 'onboarding_scaffold.dart';
-import 'usage_notice_row.dart';
 
-/// First screen on a fresh install: mostly empty space, the brand mark easing
-/// in, one sentence and one button. Over the button, the one thing everyone
-/// is told on first run: anonymous usage statistics, with their switch. The
-/// slogan sits quietly at the bottom.
+/// First screen on a fresh install: AgentBox branding, concise summary, and start button.
 class WelcomePage extends StatelessWidget {
   const WelcomePage({super.key, required this.onStart});
 
@@ -30,8 +26,6 @@ class WelcomePage extends StatelessWidget {
         const SizedBox(height: 36),
         FadeSlideIn(
           delay: const Duration(milliseconds: 180),
-          // Letter spacing also trails the last letter: pad the leading side
-          // by the same amount so the word sits on the centre line.
           child: Padding(
             padding: const EdgeInsets.only(left: 3),
             child: Text(
@@ -44,18 +38,15 @@ class WelcomePage extends StatelessWidget {
         const SizedBox(height: 10),
         FadeSlideIn(
           delay: const Duration(milliseconds: 220),
-          // The one metal word on this page (Libraries.dev Metal).
           child: MetalText(
-            l10n.shellWelcomeMessage,
+            '轻量多 Agent\n手机 Linux 容器',
             textAlign: TextAlign.center,
             style: theme.textTheme.displaySmall?.copyWith(height: 1.35),
           ),
         ),
         const Spacer(flex: 6),
-        const FadeSlideIn(delay: Duration(milliseconds: 280), child: UsageNoticeRow()),
-        const SizedBox(height: 20),
         FadeSlideIn(
-          delay: const Duration(milliseconds: 320),
+          delay: const Duration(milliseconds: 300),
           child: FilledButton(onPressed: onStart, child: Text(l10n.shellGetStarted)),
         ),
         const SizedBox(height: 16),

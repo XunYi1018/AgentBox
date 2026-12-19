@@ -1,8 +1,5 @@
-// 设置 › 权限: the native mirror of the official permission surfaces
-// (`dsh-client-ui-permission-presets`) — the current session's preset (the
-// `/permission` popup) and the default for new sessions, where 完全权限 on
-// this phone is the app's own switch (it was 「自动执行命令」) — and what AI may
-// do on the phone: its files, and how phone control confirms.
+// 设置 › 权限: 自动兼容当前正在使用的 Agent（Antigravity / MiniMax Code / DSH /
+// Pi / Claude / Codex 等）与原生 DSH 引擎权限，并统一管理手机文件访问与操控确认边界。
 
 import 'dart:async';
 
@@ -13,21 +10,27 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../desktop/platform.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
+import '../../state/agent_backend_state.dart';
+import '../../state/agent_settings_state.dart';
 import '../../state/android_features.dart';
 import '../../state/connection_state.dart';
+import '../../state/engine_control.dart';
 import '../../state/engine_settings_state.dart' show describeSettingsError;
 import '../../state/features_state.dart';
-import '../../state/settings_state.dart';
-import '../../state/system_actions_state.dart';
-import '../../runtime/runtime_bridge.dart';
-import '../../state/engine_control.dart';
 import '../../state/hosts_state.dart';
 import '../../state/phone_state.dart';
+import '../../state/settings_state.dart';
+import '../../state/system_actions_state.dart';
+import '../chat/agent/agent_mode_sheet.dart' show agentActiveModeOption, agentModeSubtitle, agentSafeDefaultMode;
 import '../common/ask_ai.dart';
 import '../common/list_page_row.dart';
 import '../common/risk_notice.dart';
+import '../engine/engine_screen.dart';
+import '../engine/root_container_section.dart' show executionModeLabel;
 import '../phone/phone_control_screen.dart' show PhoneConfirmModeText;
+import '../remote/agents_page.dart';
 import '../settings/index/settings_pages.dart' show openSpot;
 import '../settings/index/spots.dart';
 import '../shell/page_frame.dart';
@@ -81,6 +84,7 @@ class PermissionPage extends ConsumerStatefulWidget {
 
 class _PermissionPageState extends ConsumerState<PermissionPage> {
   bool _busy = false;
+  String? _selectedAgent;
 
   void _toast(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
 
@@ -118,6 +122,35 @@ class _PermissionPageState extends ConsumerState<PermissionPage> {
       if (problem != null && mounted) _toast(problem);
     } finally {
       ref.invalidate(permissionStateProvider(widget.sessionId));
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _setAgentCurrentMode(String mode) async {
+    if (_busy) return;
+    if (agentModeIsBypass(mode) && !await confirmRisk(context, RiskNotices.fullAccess)) return;
+    if (!mounted) return;
+    Feel.tick();
+    setState(() => _busy = true);
+    try {
+      final err = await pickAgentMode(ref, mode);
+      if (err != null && err.trim().isNotEmpty && mounted) {
+        _toast(err.trim());
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _setAgentDefaultMode(String backendId, String mode) async {
+    if (_busy) return;
+    if (agentModeIsBypass(mode) && !await confirmRisk(context, RiskNotices.fullAccess)) return;
+    if (!mounted) return;
+    Feel.tick();
+    setState(() => _busy = true);
+    try {
+      await ref.read(agentChatDefaultsProvider(backendId).notifier).pick(mode: mode);
+    } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -167,19 +200,135 @@ class _PermissionPageState extends ConsumerState<PermissionPage> {
     }
   }
 
+  List<Widget> _buildAgentModeSections(BuildContext context, {required String? activeAgentId}) {
+    final l10n = context.l10n;
+    final backends = ref.watch(agentBackendsProvider).value?.backends ?? const <AgentBackendInfo>[];
+    final installedBackends = [for (final b in backends) if (b.installed) b];
+    final candidateIds = <String>[
+      if (activeAgentId != null && activeAgentId.isNotEmpty) activeAgentId,
+      for (final b in installedBackends)
+        if (b.id != activeAgentId) b.id,
+    ];
+    final targetId = (_selectedAgent != null && candidateIds.contains(_selectedAgent))
+        ? _selectedAgent
+        : (candidateIds.isNotEmpty ? candidateIds.first : activeAgentId);
+
+    if (targetId == null || targetId.isEmpty) {
+      return [
+        FeatureMessage(
+          icon: AppIcons.engine,
+          title: '尚未安装或选择 Agent',
+          body: '安装任意 Agent（如 Antigravity、MiniMax Code、DSH、Pi 等）后，可在此直接配置它的权限模式。',
+          action: ('前往 Agent 管理', () => unawaited(Navigator.of(context).push(AgentsPage.route()))),
+        ),
+      ];
+    }
+
+    String labelOf(String id) =>
+        backends.where((b) => b.id == id).firstOrNull?.label ??
+        switch (id) {
+          'acp:agy' => 'Antigravity',
+          'acp:mcode' => 'MiniMax Code',
+          'acp:dsh' => 'DSH',
+          'acp:pi' => 'Pi Agent',
+          'claude' => 'Claude Code',
+          'codex' => 'Codex',
+          _ => id,
+        };
+
+    final defaults = ref.watch(agentChatDefaultsProvider(targetId));
+    final knownModes = agentKnownModes(targetId);
+    final defaultModes = defaults.modes.isNotEmpty ? defaults.modes : knownModes;
+    final defaultSelected = defaults.mode ?? agentSafeDefaultMode(targetId, defaultModes);
+
+    final isTargetActive = targetId == activeAgentId;
+    final controls = isTargetActive ? ref.watch(agentChatControlsProvider) : null;
+    final liveView = controls?.view;
+    final hasLiveOrSavedChat = liveView != null && (liveView.started || liveView.saved != null);
+    final liveModes = (liveView != null && liveView.capabilities.modes.isNotEmpty)
+        ? liveView.capabilities.modes
+        : defaultModes;
+    final liveSelected = liveView == null ? null : agentActiveModeOption(liveView)?.id;
+
+    return [
+      if (candidateIds.length > 1) ...[
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final id in candidateIds)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    key: ValueKey('perm-agent-$id'),
+                    label: Text(id == activeAgentId ? '${labelOf(id)}（当前）' : labelOf(id)),
+                    selected: id == targetId,
+                    onSelected: (_) {
+                      Feel.tick();
+                      setState(() => _selectedAgent = id);
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+      ],
+      if (hasLiveOrSavedChat && liveModes.isNotEmpty) ...[
+        ListPageCard(
+          title: '${labelOf(targetId)} · ${l10n.featuresCurrentChat}',
+          spot: Spots.permissionCurrent,
+          children: [
+            for (final option in liveModes)
+              _PresetTile(
+                title: option.label,
+                subtitle: agentModeSubtitle(l10n, targetId, option),
+                selected: option.id == liveSelected,
+                risky: agentModeIsBypass(option.id),
+                onTap: _busy ? null : () => unawaited(_setAgentCurrentMode(option.id)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 24),
+      ],
+      ListPageCard(
+        title: '${labelOf(targetId)} · ${l10n.featuresNewChatDefault}',
+        spot: Spots.permissionDefault,
+        children: [
+          for (final option in defaultModes)
+            _PresetTile(
+              title: option.label,
+              subtitle: agentModeSubtitle(l10n, targetId, option),
+              selected: option.id == defaultSelected,
+              risky: agentModeIsBypass(option.id),
+              onTap: _busy ? null : () => unawaited(_setAgentDefaultMode(targetId, option.id)),
+            ),
+        ],
+      ),
+      FeatureNote(
+        '当前权限页已自动适配 ${labelOf(targetId)}；切换不同 Agent 时将自动同步各自对应的权限模式。',
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final connection = ref.watch(activeConnectionProvider).value;
-    final connected = connection != null && connection.hasDsh;
-    final state = connected
+    final hasNativeDsh = ref.watch(activeHostHasNativeDshProvider);
+    final activeAgentId = ref.watch(activeAgentBackendProvider);
+    final useAgentMode = !hasNativeDsh || activeAgentId != null;
+
+    final connectedNativeDsh = !useAgentMode && connection != null && connection.hasDsh;
+    final state = connectedNativeDsh
         ? ref.watch(permissionStateProvider(widget.sessionId))
         : const AsyncLoading<PermissionState>();
-    final value = connected ? state.value : null;
+    final value = connectedNativeDsh ? state.value : null;
     final autoApprove = ref.watch(settingsProvider.select((s) => s.autoApproveCommands));
-    final isLocal = !isDesktop && (connection?.isLocal ?? false);
+    final isLocal = !isDesktop && (connection?.isLocal ?? ref.watch(activeHostProvider).isLocal);
+    final runtimeStatus = !isDesktop ? ref.watch(localRuntimeProvider.select((s) => s.status)) : null;
     // 「自动执行命令」 opens every new conversation on the phone with full access.
-    final forced = isLocal && autoApprove && !ref.watch(localRuntimeProvider.select((s) => s.status.inSafeMode));
+    final forced = isLocal && autoApprove && !(runtimeStatus?.inSafeMode ?? false);
 
     List<Widget> options(List<PermissionOption> choices, String? selected, ValueChanged<String>? onPick) => [
       for (final o in choices)
@@ -187,6 +336,7 @@ class _PermissionPageState extends ConsumerState<PermissionPage> {
           title: permissionName(o.value, o.name),
           subtitle: permissionHint(o.value, o.description),
           selected: o.value == selected,
+          risky: o.value == 'danger-full-access' || o.value == 'auto',
           onTap: _busy || onPick == null ? null : () => onPick(o.value),
         ),
     ];
@@ -216,15 +366,27 @@ class _PermissionPageState extends ConsumerState<PermissionPage> {
           value: confirm?.label,
           onTap: () => unawaited(openSpot(context, Spots.phoneConfirm)),
         ),
+        if (!isDesktop && ref.watch(activeHostProvider).isLocal && runtimeStatus != null)
+          ListPageRow(
+            icon: AppIcons.engine,
+            title: '容器运行模式与宿主命令身份',
+            subtitle: '调整 Root / 非 Root 容器模式及宿主命令默认执行身份',
+            value: executionModeLabel(runtimeStatus.currentExecutionMode),
+            onTap: () => unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const EngineScreen()))),
+          ),
       ],
     );
 
     return AppPage.list(
       title: l10n.featuresPermissions,
-      subtitle: Text(l10n.featuresPermissionsSubtitle),
+      subtitle: Text(
+        useAgentMode ? '按当前使用的 Agent 自动适配权限模式与手机边界' : l10n.featuresPermissionsSubtitle,
+      ),
       actions: const [AskAiButton(AskAiTopic.fullAccess)],
       children: [
-        if (!connected)
+        if (useAgentMode)
+          ..._buildAgentModeSections(context, activeAgentId: activeAgentId)
+        else if (!connectedNativeDsh)
           const FeatureOffline()
         else if (value == null && state.hasError)
           FeatureMessage.error(
@@ -275,16 +437,25 @@ class _PermissionPageState extends ConsumerState<PermissionPage> {
 }
 
 class _PresetTile extends StatelessWidget {
-  const _PresetTile({required this.title, required this.selected, required this.onTap, this.subtitle});
+  const _PresetTile({
+    required this.title,
+    required this.selected,
+    required this.onTap,
+    this.subtitle,
+    this.risky = false,
+  });
 
   final String title;
   final String? subtitle;
   final bool selected;
+  final bool risky;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final colors = DshColors.of(context);
+    final activeColor = risky ? colors.warning : scheme.primary;
     return Semantics(
       selected: selected,
       inMutuallyExclusiveGroup: true,
@@ -296,7 +467,7 @@ class _PresetTile extends StatelessWidget {
         trailing: AnimatedSwitcher(
           duration: AppMotion.of(context, AppMotion.quick),
           child: selected
-              ? Icon(AppIcons.selected, key: const ValueKey(true), size: 22, color: scheme.primary)
+              ? Icon(AppIcons.selected, key: const ValueKey(true), size: 22, color: activeColor)
               : const SizedBox.square(dimension: 22, key: ValueKey(false)),
         ),
       ),

@@ -35,7 +35,7 @@ import { bundledClaude, claudeSdkInstalledVersion, useInstalledClaudeSdk } from 
 import { CliEnvironmentManager, fallbackLocateExecutable, normalizeEnv, pathKeyOf, splitPathEnv } from './cli-env.js';
 import { CliPaths } from './cli-paths.js';
 import { WslScanner, indexWslMatches } from './wsl-scan.js';
-import { installationOf, installAgent } from './agent-install.js';
+import { checkAgentUpdate, installationOf, installAgent, uninstallAgent } from './agent-install.js';
 import { CustomAcpAgents, customAgentRow } from './custom-acp.js';
 import { cleanAgentDiagnostic } from './diagnostics.js';
 import { activeApiKey, agyApiKeyEnv, API_KEY_BACKENDS, listApiKeys, removeApiKey, saveApiKey, useApiKey } from './api-keys.js';
@@ -124,6 +124,9 @@ const commandsOf = async capabilities => (capabilities.commands === undefined ? 
 /** DSH as its own command offers it (`dsh --profile acp`), for a host DSH does not run in. */
 const DSH_AGENT = { key: 'dsh', label: 'DSH', command: 'dsh', args: ['--profile', 'acp'], versionArgs: ['--version'], hint: 'Install DSH: npm i -g @deepseek-ai/dsh' };
 
+/** MiniMax Code CLI (`mcode acp`) as a first-class ACP preset. */
+const MCODE_AGENT = { key: 'mcode', label: 'MiniMax Code', command: 'mcode', args: ['acp'], versionArgs: ['--version'], hint: 'Install MiniMax Code: npm i -g @minimax-ai/code' };
+
 /** Synchronous PATH/file existence check without spawning the CLI. */
 function commandExistsOnPath(command, env = process.env) {
   const candidates = [];
@@ -184,7 +187,7 @@ export class AgentHub {
   #stopInstall = new AbortController();
   #login = new AgentLogin({
     onComplete: id => {
-      if (id === 'acp:agy') this.#agyOauthStatus = undefined;
+      if (id === 'acp:agy') this.#agyOauthStatus = 'ok';
       this.#invalidateDetection(id);
       this.#catalogs.delete(id);
     },
@@ -385,9 +388,16 @@ export class AgentHub {
         ? this.#applyCommandOverride(attachPresetAcpChannel(DSH_AGENT, { resolveEnv: () => this.#cliEnvDelta() }), 'acp:dsh', true)
         : undefined;
       if (dshSpec) this.#specs.set('acp:dsh', dshSpec);
+      const mcodeSpec = this.#applyCommandOverride(
+        attachPresetAcpChannel(MCODE_AGENT, { resolveEnv: () => ({ ...this.#cliEnvDelta(), ...this.#resolveAcpEnv(module, 'acp:mcode') }) }),
+        'acp:mcode',
+        true,
+      );
+      this.#specs.set('acp:mcode', mcodeSpec);
       const specs = [
-        ...module.ACP_PRESETS.map(spec => this.#wrapPresetSpec(module, spec)),
         ...dshSpec ? [dshSpec] : [],
+        mcodeSpec,
+        ...module.ACP_PRESETS.map(spec => this.#wrapPresetSpec(module, spec)),
         ...customSpecs.map(spec => this.#wrapCustomSpec(module, spec)),
       ];
       const backends = [module.claudeBackend, module.codexBackend, ...specs.map(spec => module.createAcpBackend(spec))];
@@ -631,7 +641,11 @@ export class AgentHub {
           detection = await this.#detect(backend, host, { refresh, cwd, locale: lang, envSnapshot, module });
         }
       }
-      const install = detection?.installed === false && detection?.status !== 'checking' && installationOf(backend.id, module);
+      if (backend.id === 'acp:agy' && detection?.installed && !fast && this.#agyOauthStatus === undefined) {
+        const probed = await this.#login.auth('acp:agy', 'status').catch(() => undefined);
+        if (probed?.auth === 'ok' || probed?.auth === 'missing') this.#agyOauthStatus = probed.auth;
+      }
+      const installSpec = installationOf(backend.id, module);
       const apiKey = API_KEY_BACKENDS.has(backend.id) ? activeApiKey(this.#dataDir(backend.id), backend.id) : undefined;
       const activeChannel = activeChannelSummary(join(this.#dataRoot, 'model-channels.json'), id => this.#dataDir(id), backend.id);
       const oauth = detectOAuth(backend.id, {
@@ -639,17 +653,26 @@ export class AgentHub {
         cachedStatus: backend.id === 'acp:agy' ? this.#agyOauthStatus : undefined,
       }).status;
       const overridePath = this.#cliPaths.getSync(backend.id);
+      const effectiveDetection = detection
+        ? {
+            ...detection,
+            ...(detection.installed && (detection.auth === undefined || detection.auth === 'unknown')
+              && (backend.id === 'acp:mcode' || backend.id === 'acp:agy') && (oauth === 'ok' || oauth === 'missing')
+              ? { auth: oauth } : {}),
+          }
+        : { unknown: true };
+      const noInSessionLogin = backend.id === 'claude' || backend.id === 'acp:pi' || backend.id === 'acp:mcode'
+        || (this.#phone && backend.id === 'acp:agy');
       return {
         id: backend.id,
         label: backend.descriptor.label,
         kind: kindOf(backend.id),
         ...(backend.id.startsWith('acp:custom-') ? { custom: true } : {}),
-        ...(detection ?? { unknown: true }),
+        ...effectiveDetection,
         ...(overridePath ? { overridePath } : {}),
-        // Claude's in-session login needs a browser callback on the host and pi's a terminal,
-        // which the App cannot give: it signs them in on the host (login.js).
-        ...(backend.id === 'claude' || backend.id === 'acp:pi' ? { loginInSession: false } : {}),
-        ...(install ? { install: { kind: install.kind, version: install.version } } : {}),
+        // 容器/手机端无法在 Linux 内部拉起桌面浏览器或终端交互登录，统一走宿主 login.js 流程。
+        ...(noInSessionLogin ? { loginInSession: false } : {}),
+        ...(installSpec ? { install: { kind: installSpec.kind, version: installSpec.version, package: installSpec.primaryPackage, manageable: true } } : {}),
         // What new sessions run on instead of the account sign-in.
         ...(apiKey ? { apiKey } : {}),
         activeChannel,
@@ -848,7 +871,7 @@ export class AgentHub {
   }
 
   #installedOnDisk(id) {
-    if (id === 'claude' || id === 'codex' || id === 'acp:agy' || id === 'acp:pi') return this.#login.installed(id);
+    if (id === 'claude' || id === 'codex' || id === 'acp:agy' || id === 'acp:mcode' || id === 'acp:pi') return this.#login.installed(id);
     const command = this.#cliPaths.getSync(id) ?? this.#specs.get(id)?.command;
     if (!command) return false;
     const env = this.#cliEnv.cachedEnv();
@@ -1088,17 +1111,17 @@ export class AgentHub {
     }
   }
 
-  /** Each backend owns one install job; joining callers share only that job's progress. */
-  async install(backendId, onProgress) {
+  /** Each backend owns one install/update/uninstall job; joining callers share only that job's progress. */
+  async install(backendId, onProgress, { version } = {}) {
     const { module, backends } = await this.#backends();
     const backend = backends.get(backendId);
-    if (!backend || !installationOf(backendId, module)) throw new AgentError('unsupported', `${backendId} has nothing to install`);
+    if (!backend || !installationOf(backendId, module, version)) throw new AgentError('unsupported', `${backendId} has nothing to install`);
     if (this.#disposed) throw new AgentError('disposed', 'agent hub is closed');
     let job = this.#installing.get(backendId);
     if (!job) {
       job = { listeners: new Set(), progress: undefined };
       this.#installing.set(backendId, job);
-      job.promise = this.#installBackend(backend, module, job).finally(() => {
+      job.promise = this.#installBackend(backend, module, job, version).finally(() => {
         this.#invalidateDetection(backendId);
         this.#catalogs.delete(backendId);
         this.#installing.delete(backendId);
@@ -1112,9 +1135,10 @@ export class AgentHub {
     finally { job.listeners.delete(onProgress); }
   }
 
-  async #installBackend(backend, module, job) {
+  async #installBackend(backend, module, job, version) {
     const envSnapshot = await this.#cliEnv.resolve().catch(() => undefined);
     const result = await installAgent(backend.id, module, this.#dataRoot, {
+      version,
       env: envSnapshot?.env,
       signal: this.#stopInstall.signal,
       installTimeoutMs: this.#installTimeoutMs,
@@ -1132,6 +1156,56 @@ export class AgentHub {
     });
     if (result.ok && !this.#disposed && backend.id === 'claude') useInstalledClaudeSdk(module, this.#dataRoot);
     return result;
+  }
+
+  /** 卸载指定 Agent 包并刷新探测缓存。 */
+  async uninstall(backendId, onProgress) {
+    const { module, backends } = await this.#backends();
+    const backend = backends.get(backendId);
+    if (!backend || !installationOf(backendId, module)) throw new AgentError('unsupported', `${backendId} cannot be uninstalled`);
+    if (this.#disposed) throw new AgentError('disposed', 'agent hub is closed');
+    let job = this.#installing.get(backendId);
+    if (job) throw new AgentError('busy', `${backendId} already has a package operation in progress`);
+    job = { listeners: new Set(), progress: undefined };
+    this.#installing.set(backendId, job);
+    if (onProgress) job.listeners.add(onProgress);
+    const envSnapshot = await this.#cliEnv.resolve().catch(() => undefined);
+    try {
+      await this.closeAll(backendId).catch(() => {});
+      const result = await uninstallAgent(backendId, module, this.#dataRoot, {
+        env: envSnapshot?.env,
+        signal: this.#stopInstall.signal,
+        onProgress: progress => {
+          job.progress = progress;
+          for (const listener of job.listeners) listener(progress);
+        },
+      });
+      this.#cliEnv.invalidate();
+      module.invalidateScanCache?.();
+      this.#invalidateDetection(backendId);
+      this.#catalogs.delete(backendId);
+      return result;
+    } finally {
+      job.listeners.delete(onProgress);
+      this.#installing.delete(backendId);
+    }
+  }
+
+  /** 检查一个或全部受管 Agent 的远端最新版本。 */
+  async checkUpdates(backendId) {
+    const { module, backends } = await this.#backends();
+    const envSnapshot = await this.#cliEnv.resolve().catch(() => undefined);
+    const ids = backendId ? [backendId] : [...backends.keys()];
+    const results = await Promise.all(ids.map(async id => {
+      if (!installationOf(id, module)) return undefined;
+      const cur = this.#detected.get(id)?.detection?.version;
+      return checkAgentUpdate(id, module, { currentVersion: cur, env: envSnapshot?.env });
+    }));
+    const updates = {};
+    for (const item of results) {
+      if (item) updates[item.id] = item;
+    }
+    return { updates };
   }
 
   /** A saved session's recent history read from disk: no agent starts and nothing here is kept. */
@@ -1277,7 +1351,7 @@ export class AgentHub {
     }
     const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? process.cwd();
     const mcpKey = this.#mcpKeys.get(requestedKey) ?? randomUUID();
-    const own = await this.#mcpServers?.(cwd, mcpKey), lent = await this.#peerServer?.lend();
+    const own = await this.#mcpServers?.(cwd, mcpKey, backendId), lent = await this.#peerServer?.lend();
     const servers = lent ? [...own ?? [], lent.server] : own;
     await this.#cliPaths.all().catch(() => {});
     const envSnapshot = await this.#cliEnv.resolve().catch(() => undefined);

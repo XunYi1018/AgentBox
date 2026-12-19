@@ -518,7 +518,7 @@ class _CompanionAgentVisit {
 
   bool get light {
     final mode = ref.read(companionModeProvider);
-    return mode == CompanionMode.light || (mode == null && ref.read(activeConnectionProvider).value == null);
+    return mode == CompanionMode.light || ref.read(activeConnectionProvider).value?.hasDsh != true;
   }
 
   bool Function() captureCurrent() {

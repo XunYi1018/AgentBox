@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../desktop/platform.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/agent_backend_state.dart';
 import '../../state/android_features.dart';
 import '../../state/app_mode_state.dart';
 import '../../state/engine_settings_state.dart';
@@ -52,6 +53,7 @@ class InterfacePage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final mode = ref.watch(uiModeProvider.select((s) => s.mode));
+    final hasNativeDsh = ref.watch(activeHostHasNativeDshProvider);
     final settings = ref.watch(settingsProvider);
     final tableTint = ref.watch(tableTintProvider);
     final engine = ref.watch(engineSettingsProvider).value;
@@ -83,27 +85,28 @@ class InterfacePage extends ConsumerWidget {
               ),
             ],
           ),
-        SettingsSection(
-          title: l10n.hubInterfaceHome,
-          spot: Spots.uiMode,
-          children: [
-            for (final m in UiMode.values)
-              Semantics(
-                checked: m == mode,
-                inMutuallyExclusiveGroup: true,
-                child: SettingsTile(
-                  key: ValueKey('ui-mode-${m.name}'),
-                  title: m.label,
-                  subtitle: m == UiMode.web ? l10n.hubInterfaceWebHint : null,
-                  trailing: SizedBox.square(
-                    dimension: 32,
-                    child: Icon(m == mode ? AppIcons.radioOn : AppIcons.radioOff, size: 24),
+        if (hasNativeDsh)
+          SettingsSection(
+            title: l10n.hubInterfaceHome,
+            spot: Spots.uiMode,
+            children: [
+              for (final m in UiMode.values)
+                Semantics(
+                  checked: m == mode,
+                  inMutuallyExclusiveGroup: true,
+                  child: SettingsTile(
+                    key: ValueKey('ui-mode-${m.name}'),
+                    title: m.label,
+                    subtitle: m == UiMode.web ? l10n.hubInterfaceWebHint : null,
+                    trailing: SizedBox.square(
+                      dimension: 32,
+                      child: Icon(m == mode ? AppIcons.radioOn : AppIcons.radioOff, size: 24),
+                    ),
+                    onTap: () => choose(context, ref, m),
                   ),
-                  onTap: () => choose(context, ref, m),
                 ),
-              ),
-          ],
-        ),
+            ],
+          ),
         SettingsSection(
           title: l10n.hubStartPage,
           children: [
@@ -115,26 +118,27 @@ class InterfacePage extends ConsumerWidget {
             ),
           ],
         ),
-        SettingsSection(
-          title: l10n.commonWeb,
-          spot: Spots.webApp,
-          children: [
-            SettingsTile(
-              spot: Spots.openWeb,
-              // The active host's DSH Web; in 网页模式 it is the home underneath.
-              onTap: () => mode == UiMode.web
-                  ? Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst)
-                  : openDshWeb(context, ref),
-            ),
-            if (!desktop)
-              SettingsSwitchTile(
-                spot: Spots.webPhoneLayout,
-                subtitle: l10n.hubSettingsWebPhoneLayoutHint,
-                value: settings.webPhoneLayout,
-                onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setWebPhoneLayout(v)),
+        if (hasNativeDsh)
+          SettingsSection(
+            title: l10n.commonWeb,
+            spot: Spots.webApp,
+            children: [
+              SettingsTile(
+                spot: Spots.openWeb,
+                // The active host's DSH Web; in 网页模式 it is the home underneath.
+                onTap: () => mode == UiMode.web
+                    ? Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst)
+                    : openDshWeb(context, ref),
               ),
-          ],
-        ),
+              if (!desktop)
+                SettingsSwitchTile(
+                  spot: Spots.webPhoneLayout,
+                  subtitle: l10n.hubSettingsWebPhoneLayoutHint,
+                  value: settings.webPhoneLayout,
+                  onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setWebPhoneLayout(v)),
+                ),
+            ],
+          ),
         SettingsSection(
           title: l10n.hubSettingsChat,
           children: [

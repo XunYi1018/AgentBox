@@ -268,9 +268,9 @@ final activeHostHasNativeDshProvider = Provider<bool>((ref) {
   );
 });
 
-/// The external backend the chat shows, when one is chosen (or automatically picked on an
-/// agents-only SSH host that has no native DSH) and the Host either can run external
-/// agents or is still connecting (avoiding a cold-start DSH flash).
+/// The external backend the chat shows, when one is chosen (or automatically picked on any
+/// host that has no native DSH, including the local AgentBox slim container) and the Host
+/// either can run external agents or is still connecting.
 final activeAgentBackendProvider = Provider<String?>((ref) {
   final choice = ref.watch(agentBackendChoiceProvider);
   final connection = ref.watch(agentBackendsConnectionProvider);
@@ -278,10 +278,8 @@ final activeAgentBackendProvider = Provider<String?>((ref) {
     if (connection == null) return choice;
     return connection.client.canReachAgentBackends ? choice : null;
   }
-  final host = ref.watch(activeHostProvider);
-  if (host.kind != HostKind.ssh) return null;
-  final agentsOnly = ref.watch(hostsProvider.select((s) => s.sshById(host.id)?.dshMode == SshDshMode.none));
-  if (!agentsOnly) return null;
+  final hasNativeDsh = ref.watch(activeHostHasNativeDshProvider);
+  if (hasNativeDsh) return null;
   if (connection != null && !connection.client.canReachAgentBackends) return null;
   final backends = ref.watch(agentBackendsProvider.select((s) => s.value?.backends));
   if (backends != null) {

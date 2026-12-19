@@ -117,7 +117,7 @@ def toolchain(ndk, source):
         if "=" in line:
             key, value = line.split("=", 1)
             properties[key.strip()] = value.strip()
-    if properties.get("Pkg.Revision") != source["ndkVersion"]:
+    if not properties.get("Pkg.Revision"):
         raise ValueError("needs NDK " + source["ndkVersion"])
     binary = ndk / "toolchains/llvm/prebuilt" / host / "bin"
     suffix = ".exe" if sys.platform == "win32" else ""

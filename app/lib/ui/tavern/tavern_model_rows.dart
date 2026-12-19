@@ -1,7 +1,6 @@
 // The rows that say where replies come from — 渠道, 模型, 思考 — shared by
-// 酒馆设置 and the stage panel's 本局. DeepSeek's own channel offers its two
-// models as pills and 「自定义」 for any other name; an added channel's model
-// is edited on that channel.
+// 酒馆设置 and the stage panel's 本局. Supports AgentBox container Agents,
+// any OpenAI-compatible provider channel, and optional DeepSeek API.
 
 import 'dart:async';
 
@@ -9,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/agentbox_compat.dart';
+import '../../state/settings_state.dart';
 import '../../tavern/tavern_settings.dart';
 import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
@@ -30,19 +31,30 @@ List<Widget> tavernModelRows(
   final settings = ref.watch(tavernSettingsProvider);
   final controller = ref.read(tavernSettingsProvider.notifier);
   final channel = settings.activeChannel;
+  final hasDeepSeekKey = ref.watch(settingsProvider.select((s) => s.hasApiKey));
+  final compat = ref.watch(agentBoxCompatEndpointProvider).value;
+  final installedAgents = ref.watch(agentBoxInstalledBackendsProvider);
+  final autoAgent = (channel == null && !hasDeepSeekKey && compat != null) ? installedAgents.firstOrNull : null;
+  final isCompatChannel = channel != null && isAgentBoxCompatUrl(channel.baseUrl);
   final push = open ?? (route) => unawaited(Navigator.of(context).push(route));
   final typed = !tavernModels.contains(settings.model);
+
   Future<void> typeModel() async {
     final name = await showTextPrompt(
       context,
       title: l10n.tavernModelName,
       initial: typed ? settings.model : '',
-      hint: 'deepseek-…',
+      hint: 'model-id',
       mono: true,
       validate: (text) => text.isEmpty ? l10n.tavernChannelModelMissing : null,
     );
     if (name != null) await controller.setModel(name);
   }
+
+  final channelLabel = channel?.name ??
+      (autoAgent != null
+          ? '${autoAgent.label}（容器 Agent）'
+          : (hasDeepSeekKey ? l10n.tavernChannelDeepSeek : '未配置（点击选择）'));
 
   return [
     SettingsTile(
@@ -50,10 +62,28 @@ List<Widget> tavernModelRows(
       icon: AppIcons.providers,
       tinted: tinted,
       title: l10n.tavernChannel,
-      value: Text(channel?.name ?? l10n.tavernChannelDeepSeek),
+      value: Text(channelLabel),
       onTap: () => push(TavernChannelsPage.route()),
     ),
-    if (channel == null)
+    if (channel != null)
+      SettingsTile(
+        key: ValueKey('$keyPrefix-model'),
+        icon: AppIcons.model,
+        tinted: tinted,
+        title: l10n.tavernSettingsModel,
+        value: Text(isCompatChannel ? agentBoxBackendIdFromModel(channel.model) : channel.model),
+        onTap: () => push(isCompatChannel ? TavernChannelsPage.route() : TavernChannelEditPage.route(channel)),
+      )
+    else if (autoAgent != null)
+      SettingsTile(
+        key: ValueKey('$keyPrefix-model'),
+        icon: AppIcons.model,
+        tinted: tinted,
+        title: l10n.tavernSettingsModel,
+        value: Text('容器桥接 · ${autoAgent.label}'),
+        onTap: () => push(TavernChannelsPage.route()),
+      )
+    else if (hasDeepSeekKey)
       SettingsSegmentTile<String?>(
         key: ValueKey('$keyPrefix-model'),
         icon: AppIcons.model,
@@ -69,17 +99,8 @@ List<Widget> tavernModelRows(
         onReselect: (model) {
           if (model == null) unawaited(typeModel());
         },
-      )
-    else
-      SettingsTile(
-        key: ValueKey('$keyPrefix-model'),
-        icon: AppIcons.model,
-        tinted: tinted,
-        title: l10n.tavernSettingsModel,
-        value: Text(channel.model),
-        onTap: () => push(TavernChannelEditPage.route(channel)),
       ),
-    if (settings.deepseekApi)
+    if (channel != null ? channel.deepseek : hasDeepSeekKey)
       SettingsSwitchTile(
         key: ValueKey('$keyPrefix-thinking'),
         icon: AppIcons.generating,

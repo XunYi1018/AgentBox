@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import io.github.ccch1mneyyy.dsh_app.files.saf.RootMaintenanceActiveException
 import io.github.ccch1mneyyy.dsh_app.files.saf.SafDocumentsUi
 import android.net.Uri
@@ -285,6 +286,63 @@ class RuntimePlugin :
                     result.error("launch_method_unavailable", error.message, null)
                 }
             }
+            "probeRoot" -> ensureController().probeRoot { result.success(it) }
+            "privilegedGrantStatus" -> {
+                Thread({
+                    val data = PrivilegedGrantManager.status(appContext)
+                    main.post { result.success(data) }
+                }, "agentbox-priv-status").apply { isDaemon = true; start() }
+            }
+            "requestShizukuPermission" -> {
+                Thread({
+                    val data = PrivilegedGrantManager.requestShizukuPermission(appContext)
+                    main.post { result.success(data) }
+                }, "agentbox-shizuku-perm").apply { isDaemon = true; start() }
+            }
+            "grantAllPermissions" -> {
+                val channel = call.argument<String>("channel") ?: "auto"
+                val includeA11y = call.argument<Boolean>("includeAccessibility") != false
+                Thread({
+                    val data = PrivilegedGrantManager.grantAll(appContext, channel, includeA11y)
+                    main.post { result.success(data) }
+                }, "agentbox-priv-grant").apply { isDaemon = true; start() }
+            }
+            "setRootMode" -> {
+                try {
+                    ensureController().setRootMode(call.argument<Boolean>("enabled") == true)
+                    result.success(null)
+                } catch (error: IllegalStateException) {
+                    result.error("root_mode_unavailable", error.message, null)
+                }
+            }
+            "setHostBridge" -> {
+                try {
+                    ensureController().setHostBridge(call.argument<Boolean>("enabled") == true)
+                    result.success(null)
+                } catch (error: IllegalStateException) {
+                    result.error("runtime_not_stopped", error.message, null)
+                }
+            }
+            "setHostExecUid" -> {
+                try {
+                    ensureController().setHostExecUid(call.argument<Int>("uid") ?: 0)
+                    result.success(null)
+                } catch (error: IllegalStateException) {
+                    result.error("runtime_not_stopped", error.message, null)
+                }
+            }
+            "exportContainer" -> ensureController().exportContainer(call.argument<String>("destPath")) { info, error ->
+                if (error == null) result.success(info)
+                else result.error(runtimeErrorCode(error, "export_failed"), error.message, null)
+            }
+            "importRootfs" -> {
+                val source = call.argument<String>("source") ?: call.argument<String>("srcPath")
+                if (source.isNullOrBlank()) result.error("invalid_source", "source path or URI required", null)
+                else ensureController().importRootfs(source) { info, error ->
+                    if (error == null) result.success(info)
+                    else result.error(runtimeErrorCode(error, "import_failed"), error.message, null)
+                }
+            }
             "failureLog" -> result.success(ensureController().failureLog())
             "batteryExempt" -> {
                 val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -323,6 +381,14 @@ class RuntimePlugin :
                 val intent = PhoneStorage.allFilesAccessIntent(appContext)
                 result.success(intent != null && runCatching { appContext.startActivity(intent) }.isSuccess)
             }
+            "openExternalBrowser" -> {
+                val url = call.argument<String>("url")?.trim()
+                if (url.isNullOrEmpty() || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+                    result.success(false)
+                } else {
+                    result.success(openInDefaultExternalBrowser(url))
+                }
+            }
             else -> result.notImplemented()
         }
     }
@@ -331,6 +397,42 @@ class RuntimePlugin :
         is RootMaintenanceActiveException -> "root_maintenance_active"
         is RuntimeNotStoppedException -> "runtime_not_stopped"
         else -> fallback
+    }
+
+    /** 强制使用用户系统的外部默认浏览器打开 OAuth 登录页（保留浏览器已有登录态，绝不走隔离的 Custom Tab / WebView）。 */
+    private fun openInDefaultExternalBrowser(url: String): Boolean {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val host = activity?.activity
+        fun fire(intent: Intent): Boolean = runCatching {
+            if (host != null) {
+                host.startActivity(intent)
+            } else {
+                appContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }.isSuccess
+
+        // 先探测系统默认浏览器包名，直接定向拉起，避免被 Custom Tabs 或第三方 App Link 劫持。
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val defaultBrowserPkg = runCatching {
+            appContext.packageManager
+                .resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo
+                ?.packageName
+                ?.takeIf { pkg -> pkg != "android" && pkg != appContext.packageName }
+        }.getOrNull()
+
+        if (defaultBrowserPkg != null) {
+            val targeted = Intent(Intent.ACTION_VIEW, uri)
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(defaultBrowserPkg)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (fire(targeted)) return true
+        }
+        val generic = Intent(Intent.ACTION_VIEW, uri)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return fire(generic)
     }
 
     /** The system's "ignore battery optimizations" dialog, else the closest settings page that opens. */

@@ -91,6 +91,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
     @Volatile private var pendingPhoneStorage = false
     /** Whether the managed AGENTS.md tells the model about ```dsh-ui views (settings, on by default). */
     @Volatile private var pendingVisualReplies = true
+    @Volatile private var cachedRootAvailable: Boolean? = null
 
     // Safe mode and failure detection. State that must survive the app being killed lives in [prefs].
     @Volatile private var safeState = SafeState.parse(prefs.getString(K_SAFE_STATE, null))
@@ -233,6 +234,13 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             "launchSpawned" to (lastLaunch?.spawned == true),
             "launchFailureReason" to lastLaunch?.failureReason,
             "tidyingFiles" to tidyingFiles,
+            "isSlimRuntime" to runCatching { manifest.isSlimSchema }.getOrDefault(false),
+            "distro" to runCatching { manifest.distro }.getOrNull(),
+            "rootModeEnabled" to rootModeEnabled(),
+            "rootAvailable" to (cachedRootAvailable ?: (RootChrootLaunch.unavailable(app.applicationInfo.nativeLibraryDir) == null)),
+            "rootModeActive" to (process?.executionMode == "root-chroot"),
+            "hostBridgeEnabled" to hostBridgeEnabled(),
+            "hostExecUid" to hostExecUid(),
         )
     }
 
@@ -285,6 +293,97 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         if (enabled) edit.putBoolean(K_DIRECT_ENGINE, false)
         edit.apply()
         emitStatus()
+    }
+
+    fun rootModeEnabled(): Boolean = prefs.getBoolean(K_ROOT_MODE, false)
+    fun hostBridgeEnabled(): Boolean = prefs.getBoolean(K_HOST_BRIDGE, true)
+    fun hostExecUid(): Int = if (prefs.getInt(K_HOST_EXEC_UID, 0) == 2000) 2000 else 0
+
+    fun probeRoot(onDone: (Map<String, Any?>) -> Unit) {
+        worker.execute {
+            val missing = RootChrootLaunch.unavailable(app.applicationInfo.nativeLibraryDir)
+            val granted = if (missing == null) RootChrootLaunch.probeRoot() else false
+            val suPath = RootChrootLaunch.findSu()
+            cachedRootAvailable = granted
+            emitStatus()
+            val detail = when {
+                granted -> "${suPath ?: "su"} (uid=0, unshare ok)"
+                missing != null -> missing
+                else -> "rootDenied"
+            }
+            main.post {
+                onDone(mapOf(
+                    "available" to granted,
+                    "reason" to (missing ?: if (granted) null else "rootDenied"),
+                    "suPath" to suPath,
+                    "detail" to detail,
+                ))
+            }
+        }
+    }
+
+    @Synchronized fun setRootMode(enabled: Boolean) {
+        check(!resetting) { "reset in progress" }
+        if (enabled) {
+            val missing = RootChrootLaunch.unavailable(app.applicationInfo.nativeLibraryDir)
+            check(missing == null) { "Root chroot unavailable: $missing" }
+        }
+        prefs.edit().putBoolean(K_ROOT_MODE, enabled).apply()
+        emitStatus()
+    }
+
+    @Synchronized fun setHostBridge(enabled: Boolean) {
+        check(!resetting) { "reset in progress" }
+        prefs.edit().putBoolean(K_HOST_BRIDGE, enabled).apply()
+        emitStatus()
+    }
+
+    @Synchronized fun setHostExecUid(uid: Int) {
+        check(!resetting) { "reset in progress" }
+        val clean = if (uid == 2000) 2000 else 0
+        prefs.edit().putInt(K_HOST_EXEC_UID, clean).apply()
+        emitStatus()
+    }
+
+    fun exportContainer(destPath: String?, onDone: (Map<String, Any?>?, Throwable?) -> Unit) {
+        worker.execute {
+            try {
+                synchronized(this) {
+                    if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
+                        throw RuntimeNotStoppedException()
+                    }
+                }
+                val result = ContainerArchiveManager.exportToFile(app, installer.rootfs, destPath) { log(it, "system") }
+                main.post { onDone(result, null) }
+            } catch (e: Throwable) {
+                main.post { onDone(null, e) }
+            }
+        }
+    }
+
+    fun importRootfs(source: String, onDone: (Map<String, Any?>?, Throwable?) -> Unit) {
+        worker.execute {
+            try {
+                synchronized(this) {
+                    if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
+                        throw RuntimeNotStoppedException()
+                    }
+                    setPhase(Phase.INSTALLING)
+                }
+                val result = ContainerArchiveManager.importFromPathOrUri(app, installer, manifest, source) { log(it, "system") }
+                synchronized(this) {
+                    error = null
+                    setPhase(Phase.INSTALLED)
+                }
+                main.post { onDone(result, null) }
+            } catch (e: Throwable) {
+                synchronized(this) {
+                    error = "import failed: ${e.message}"
+                    setPhase(if (installer.isCurrent()) Phase.INSTALLED else Phase.ERROR)
+                }
+                main.post { onDone(null, e) }
+            }
+        }
     }
 
     /** Selects a separate workspace index for the next launch; never opens either index here. */
@@ -730,32 +829,35 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                 noteDns(GuestSetup.writeResolvConf(app, installer.rootfs), DnsConfigSource.START)
                 val storage = pendingPhoneStorage && PhoneStorage.isGranted(app) && PhoneStorage.binds().isNotEmpty()
                 PhoneStorage.syncShortcut(installer.rootfs, storage)
-                // Phone control: bridge up and guest files written before DSH starts; off in safe mode.
+                val isSlim = manifest.isSlimSchema
+                // Phone control: bridge up and guest files written before launch; off in safe mode.
                 val phone = PhoneControl.get(app).prepareLaunch(installer.rootfs, safe) { log(it, "system") }
-                val searchOverlay = !safe && SessionSearchGuest.writeFiles(installer.rootfs)
-                if (!safe && !searchOverlay) {
+                val searchOverlay = !isSlim && !safe && SessionSearchGuest.writeFiles(installer.rootfs)
+                if (!isSlim && !safe && !searchOverlay) {
                     log("[dsh-app] message search overlay not written; searching matches titles only", "system")
                 }
-                val authOverlay = !safe && AppAuthGuest.writeFiles(app, installer.rootfs)
-                if (!safe && !authOverlay) {
+                val authOverlay = !isSlim && !safe && AppAuthGuest.writeFiles(app, installer.rootfs)
+                if (!isSlim && !safe && !authOverlay) {
                     log("[dsh-app] subscription sign-in overlay not written; ChatGPT / Claude sign-in is unavailable", "system")
                 }
-                val speechOverlay = !safe && SpeechGuest.writeFiles(installer.rootfs)
-                if (!safe && !speechOverlay) {
+                val speechOverlay = !isSlim && !safe && SpeechGuest.writeFiles(installer.rootfs)
+                if (!isSlim && !safe && !speechOverlay) {
                     log("[dsh-app] voice input overlay not written; the voice model keeps DSH's defaults", "system")
                 }
                 if (pendingPhoneStorage && !storage) log("[dsh-app] phone storage requested but permission not granted", "system")
                 val env = LinkedHashMap<String, String>()
                 env["TZ"] = java.util.TimeZone.getDefault().id
                 env.putAll(pendingEnv)
-                workspaceRecovery.applyEnvironment(env)
-                PerformancePolicy.applyEngineEnvironment(app, env, manifest.launchArgv, manifest.launchEnv)
-                if (safe) {
+                if (!isSlim) {
+                    workspaceRecovery.applyEnvironment(env)
+                    PerformancePolicy.applyEngineEnvironment(app, env, manifest.launchArgv, manifest.launchEnv)
+                }
+                if (!isSlim && safe) {
                     SafeMode.prepare(installer.rootfs, briefing())
                     env.putAll(SafeMode.GUEST_ENV)
                     bootProfile = null
                     log("[dsh-app] safe mode: booting profile ${SafeMode.PROFILE} rebuilt from the web template, plugins off", "system")
-                } else {
+                } else if (!isSlim) {
                     val migrated = ProfilePatchMigration.migrate(installer.rootfs)
                     if (migrated.isNotEmpty()) {
                         log("[dsh-app] migrated deprecated DSH 0.3 config key(s): ${migrated.joinToString(", ")}", "system")
@@ -765,6 +867,8 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                     } catch (_: Exception) {
                         null
                     }
+                } else {
+                    bootProfile = null
                 }
                 // Only the installed native endpoint may advertise SIWC for this launch.
                 env.remove(SiwcStoreBridge.ENV)
@@ -812,10 +916,14 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                 timeline.spawned()
                 val direct = directEngine()
                 val tawc = tawcEngine()
-                p.start(env, if (storage) PhoneStorage.binds() else emptyList(), safe, phone, direct.requested, direct.failed, searchOverlay, authOverlay, speechOverlay,
-                    tawcEngine = tawc.saved == true, tawcFailed = tawc.failed) { actualDirect ->
+                val useRoot = rootModeEnabled()
+                p.start(env, if (storage) PhoneStorage.binds() else emptyList(), safe && !isSlim, phone,
+                    directEngine = !isSlim && direct.requested, directFailed = direct.failed,
+                    searchOverlay = searchOverlay, authOverlay = authOverlay, speechOverlay = speechOverlay,
+                    tawcEngine = tawc.saved == true, tawcFailed = tawc.failed,
+                    rootMode = useRoot, hostBridgeEnabled = hostBridgeEnabled(), hostExecUid = hostExecUid()) { actualDirect ->
                     // SafeMode.prepare writes its own briefing; leave the original home untouched.
-                    if (!safe) GuestSetup.writeAgentsMd(
+                    if (!safe && !isSlim) GuestSetup.writeAgentsMd(
                         installer.rootfs, storage, phone && PhoneControl.switchedOn(app), pendingVisualReplies, actualDirect,
                         nativeLocale = if (AppStrings.isEnglish(app)) "en" else "zh-CN",
                     )
@@ -1499,6 +1607,9 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         private const val K_TAWC_ENGINE = "tawcEngine"
         /** Runtime version tawcroot failed to start DSH with. */
         private const val K_TAWC_FAILED = "tawcEngineFailedRuntime"
+        private const val K_ROOT_MODE = "rootModeEnabled"
+        private const val K_HOST_BRIDGE = "hostBridgeEnabled"
+        private const val K_HOST_EXEC_UID = "hostExecUid"
         private const val MAIN_FAILURE_LOG = "failure-normal.log"
         private const val LATEST_FAILURE_LOG = "failure-latest.log"
 

@@ -16,9 +16,9 @@ import 'hosts_state.dart';
 /// The ACP wrapper id that agent-host exposes for DSH when running without a bridge.
 const acpDshBackendId = 'acp:dsh';
 
-/// Whether the active host offers native DSH web (local/SSH/relay, or a computer
-/// whose active connection includes DSH). Falls back to true while disconnected.
-bool hostHasNativeDsh({required bool? connectionHasDsh}) => connectionHasDsh ?? true;
+/// Whether the active host offers native DSH web. Defaults to false on AgentBox
+/// (pure agent-host container without bundled dsh web).
+bool hostHasNativeDsh({required bool? connectionHasDsh}) => connectionHasDsh == true;
 
 /// One engine capsule in the switcher (DSH or an installed external agent).
 @immutable
@@ -76,17 +76,27 @@ List<AgentEngineOption> resolveAgentEngineOptions({
       others.add(agent);
     }
   }
-  if (others.isEmpty && (hasNativeDsh || acpDsh == null)) return const [];
+  if (hasNativeDsh) {
+    if (others.isEmpty) return const [];
+    return [
+      AgentEngineOption(backendId: null, iconId: 'dsh', label: dshLabel),
+      for (final agent in others)
+        AgentEngineOption(
+          backendId: agent.id,
+          iconId: agent.id,
+          label: agent.label,
+          signInMissing: agent.signInMissing,
+        ),
+    ];
+  }
   return [
-    if (!hasNativeDsh && acpDsh != null)
+    if (acpDsh != null)
       AgentEngineOption(
         backendId: acpDsh.id,
         iconId: acpDsh.id,
-        label: dshLabel,
+        label: acpDsh.label,
         signInMissing: acpDsh.signInMissing,
-      )
-    else
-      AgentEngineOption(backendId: null, iconId: 'dsh', label: dshLabel),
+      ),
     for (final agent in others)
       AgentEngineOption(
         backendId: agent.id,

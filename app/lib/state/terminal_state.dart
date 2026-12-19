@@ -94,17 +94,71 @@ class ClientTerminalBackend implements TerminalBackend {
       client.attachTerminal(sessionId, id, environment: environment);
 }
 
+/// 直连 `agent-host` 的独立 PTY 终端后端（不依赖 `dsh web`）。
+class AgentHostTerminalBackend implements TerminalBackend {
+  AgentHostTerminalBackend(this.client);
+
+  final DshClient client;
+
+  @override
+  bool get supported => true;
+
+  @override
+  bool get offOnHost => false;
+
+  @override
+  Stream<void> get reconnected => const Stream.empty();
+
+  @override
+  Future<TerminalEnvironment> environment() async => (await client.agentHostTerminalEnv()).environment;
+
+  @override
+  Future<List<TerminalShell>> shells() async => (await client.agentHostTerminalEnv()).shells;
+
+  @override
+  Future<List<TerminalInfo>> list() => client.agentHostTerminalList();
+
+  @override
+  Future<TerminalInfo> create(String id, {required int cols, required int rows, String? shellPath, String? cwd}) =>
+      client.agentHostTerminalCreate(id: id, cols: cols, rows: rows, shellPath: shellPath, cwd: cwd);
+
+  @override
+  Future<void> rename(String id, String title) => client.agentHostTerminalRename(id, title);
+
+  @override
+  Future<void> close(String id) => client.agentHostTerminalClose(id);
+
+  @override
+  Stream<void> retain(String id) {
+    late final StreamController<void> controller;
+    controller = StreamController<void>(
+      onListen: () {
+        if (!controller.isClosed) controller.add(null);
+      },
+    );
+    return controller.stream;
+  }
+
+  @override
+  TerminalAttachment attach(String id, TerminalEnvironment environment) =>
+      client.agentHostTerminalAttach(id, environment: environment);
+}
+
 /// Whether the active Host has terminals of its own ([hostTerminalOwner]):
 /// ones that belong to no conversation and start in any folder.
 final hostTerminalsProvider = FutureProvider.autoDispose<bool>((ref) async {
-  final client = ref.watch(activeConnectionProvider.select((c) => c.value?.client));
-  return client != null && await client.hostTerminalsAvailable();
+  final conn = ref.watch(activeConnectionProvider.select((c) => c.value));
+  if (conn == null) return false;
+  if (!conn.hasDsh) return conn.client.agentHostTerminalsAvailable();
+  return await conn.client.hostTerminalsAvailable() || await conn.client.agentHostTerminalsAvailable();
 });
 
 /// Null while there is no connection to the active host.
 final terminalBackendProvider = Provider.autoDispose.family<TerminalBackend?, String>((ref, sessionId) {
-  final client = ref.watch(activeConnectionProvider.select((c) => c.value?.client));
-  return client == null ? null : ClientTerminalBackend(client, sessionId);
+  final conn = ref.watch(activeConnectionProvider.select((c) => c.value));
+  if (conn == null) return null;
+  if (!conn.hasDsh) return AgentHostTerminalBackend(conn.client);
+  return ClientTerminalBackend(conn.client, sessionId);
 });
 
 // ── State ────────────────────────────────────────────────────────────────────

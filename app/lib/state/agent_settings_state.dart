@@ -48,20 +48,55 @@ final agentInventoryProvider = FutureProvider.autoDispose.family<AgentInventory?
   return ref.read(agentChatProvider.notifier).inventory();
 }, retry: (_, _) => null);
 
-/// Installs [backend] on the Host (again, when it is there already). [onLine]
-/// gets the installer's latest output line. Null when it worked, else the
+/// Installs or updates [backend] on the Host (optional [version], defaults to `latest`).
+/// [onLine] gets the installer's latest output line. Null when it worked, else the
 /// last thing it said; throws when the Host would not run it.
-Future<String?> installAgentBackend(DshClient client, String backend, {required ValueChanged<String> onLine}) async {
+Future<String?> installAgentBackend(
+  DshClient client,
+  String backend, {
+  String? version,
+  required ValueChanged<String> onLine,
+}) async {
   final channel = client.openAgentChannel();
   final progress = channel.installProgress.listen((update) {
     final line = update.text?.trim();
     if (update.backend == backend && line != null && line.isNotEmpty) onLine(line);
   });
   try {
-    final result = await channel.installBackend(backend);
+    final result = await channel.installBackend(backend, version: version);
     return result.ok ? null : (result.tail.isEmpty ? '' : result.tail.last);
   } finally {
     unawaited(progress.cancel());
+    unawaited(channel.dispose());
+  }
+}
+
+/// 卸载指定 Agent CLI/SDK，返回 null 表示成功，否则返回错误尾部信息。
+Future<String?> uninstallAgentBackend(
+  DshClient client,
+  String backend, {
+  required ValueChanged<String> onLine,
+}) async {
+  final channel = client.openAgentChannel();
+  final progress = channel.installProgress.listen((update) {
+    final line = update.text?.trim();
+    if (update.backend == backend && line != null && line.isNotEmpty) onLine(line);
+  });
+  try {
+    final result = await channel.uninstallBackend(backend);
+    return result.ok ? null : (result.tail.isEmpty ? '' : result.tail.last);
+  } finally {
+    unawaited(progress.cancel());
+    unawaited(channel.dispose());
+  }
+}
+
+/// 向 Host 查询各受管 Agent 的 npm 远端最新版本与可更新状态。
+Future<Map<String, AgentUpdateInfo>> checkAgentBackendUpdates(DshClient client, {String? backend}) async {
+  final channel = client.openAgentChannel();
+  try {
+    return await channel.checkAgentUpdates(backend: backend);
+  } finally {
     unawaited(channel.dispose());
   }
 }
@@ -160,8 +195,9 @@ String agentBypassModeFor(String backendId, [List<AgentOption> modes = const []]
   return backendId == 'codex' ? 'full-access' : 'bypassPermissions';
 }
 
-/// The permission modes DSH, Claude, Codex and agy are known to offer, so one can
-/// be picked for new chats before a session of theirs has listed its own.
+/// The permission modes DSH, Claude, Codex, Antigravity, MiniMax Code and Pi
+/// are known to offer, so one can be picked for new chats before a session of
+/// theirs has listed its own.
 List<AgentOption> agentKnownModes(String backend) {
   final l10n = appL10n;
   AgentOption mode(String id, String label) => AgentOption(id: id, label: label);
@@ -188,7 +224,19 @@ List<AgentOption> agentKnownModes(String backend) {
       mode('plan', l10n.agentModePlan),
       mode('bypassPermissions', l10n.agentModeBypass),
     ],
-    _ => const [],
+    'acp:mcode' => [
+      mode('default', l10n.commonDefault),
+      mode('plan', l10n.agentModePlan),
+      mode('bypassPermissions', l10n.agentModeBypass),
+    ],
+    'acp:pi' => [
+      mode('default', l10n.commonDefault),
+      mode('bypassPermissions', l10n.agentModeBypass),
+    ],
+    _ => [
+      mode('default', l10n.commonDefault),
+      mode('bypassPermissions', l10n.agentModeBypass),
+    ],
   };
 }
 

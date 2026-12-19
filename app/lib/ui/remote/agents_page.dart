@@ -48,6 +48,7 @@ import '../hive/hive_entry.dart';
 import '../providers/provider_widgets.dart' show FormSmallButton, ProviderDot;
 import '../providers/providers_page.dart';
 import '../shell/page_frame.dart';
+import '../terminal/terminal_page.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'agent_custom_page.dart';
@@ -143,18 +144,18 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
 
     final choice = ref.watch(agentBackendChoiceProvider);
     final installs = ref.watch(agentInstallsProvider);
+    final updates = ref.watch(agentUpdatesProvider);
     final hasNativeDsh = ref.watch(activeHostHasNativeDshProvider);
-    final acpDshInstalled = backends.any((b) => b.id == acpDshBackendId && b.installed);
-    final showNativeDsh = hasNativeDsh || !acpDshInstalled;
+    final showNativeDsh = hasNativeDsh;
     final visibleBackends = [
       for (final b in backends)
         if (!showNativeDsh || b.id != acpDshBackendId) b,
     ];
-    // The host sheet's split: the native adapters and agy first, other ACP
-    // agents with them once installed or detected on disk.
+    // 主力 Agent（DSH、MiniMax Code、Claude、Codex、Antigravity）或已安装/检测到的置于主列表。
+    const featuredIds = {'acp:dsh', 'acp:mcode', 'acp:agy'};
     final main = [
       for (final b in visibleBackends)
-        if (!b.acp || b.id == 'acp:agy' || b.installed || b.cliFound || b.id == choice) b,
+        if (!b.acp || featuredIds.contains(b.id) || b.installed || b.cliFound || b.id == choice) b,
     ];
     final more = [
       for (final b in visibleBackends)
@@ -233,14 +234,20 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         badge = AgentWslTag(backend.wslMatches);
       }
 
-      final showUpdatePill = !installing && !backend.isChecking && backend.stale && agentBackendCanInstall(backend);
+      final updateInfo = updates.items[backend.id];
+      final hasNewVersion = updateInfo?.updateAvailable == true;
+      final canManage = agentBackendCanInstall(backend);
+      final showUpdatePill =
+          !installing && !backend.isChecking && (backend.stale || hasNewVersion) && canManage;
       final showInstallPill =
-          !installing && !backend.isChecking && !showBroken && !backend.stale && !backend.installed && backend.installVersion != null;
+          !installing && !backend.isChecking && !showBroken && !backend.stale && !backend.installed && canManage;
 
       final tile = ListPageRow(
         leading: AgentMark(id: backend.id, label: backend.label),
         title: backend.label,
-        subtitle: about,
+        subtitle: hasNewVersion && !installing
+            ? '$about · 新版 v${updateInfo!.latestVersion}'
+            : about,
         subtitleColor: showBroken ? colors.danger : null,
         subtitleMaxLines: about.contains('\n') || showBroken ? 2 : 1,
         badge: badge,
@@ -249,15 +256,16 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             : showUpdatePill
             ? actionPill(
                 key: ValueKey('agent-update-${backend.id}'),
-                label: l10n.agentSettingsUpdate,
+                label: hasNewVersion ? '更新' : l10n.agentSettingsUpdate,
                 primary: false,
-                onPressed: () => unawaited(installAgentWithNotice(context, ref, backend)),
+                onPressed: () => unawaited(installAgentWithNotice(context, ref, backend, version: 'latest')),
               )
             : showInstallPill
             ? actionPill(
+                key: ValueKey('agent-install-${backend.id}'),
                 label: l10n.agentSettingsInstall,
                 primary: false,
-                onPressed: () => unawaited(installAgentWithNotice(context, ref, backend)),
+                onPressed: () => unawaited(installAgentWithNotice(context, ref, backend, version: 'latest')),
               )
             : canQuickUse
             ? Row(
@@ -275,7 +283,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 ],
               )
             : ProviderDot(tone),
-        chevron: !installing && !backend.isChecking && !showUpdatePill && (backend.installed || backend.installVersion == null || showBroken),
+        chevron: !installing && !backend.isChecking && !showUpdatePill && (backend.installed || !canManage || showBroken),
         onTap: () => push(AgentSettingsPage.route(backend.id)),
       );
       return path == null ? tile : Tooltip(message: path, child: tile);
@@ -288,7 +296,37 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      actions: const [AgentRescanAction(buttonKey: ValueKey('agents-rescan'))],
+      actions: [
+        GlassIconButton(
+          key: const ValueKey('agents-check-updates'),
+          icon: AppIcons.download,
+          tooltip: '检查全部更新',
+          onPressed: updates.checking
+              ? null
+              : () async {
+                  final messenger = ScaffoldMessenger.maybeOf(context);
+                  final err = await ref.read(agentUpdatesProvider.notifier).check();
+                  if (!context.mounted) return;
+                  final count = ref.read(agentUpdatesProvider).updateCount;
+                  messenger?.showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        err != null
+                            ? '检查更新失败：$err'
+                            : (count > 0 ? '发现 $count 个 Agent 有可更新版本' : '全部已安装的 Agent 均为最新'),
+                      ),
+                    ),
+                  );
+                },
+        ),
+        GlassIconButton(
+          key: const ValueKey('agents-open-terminal'),
+          icon: AppIcons.terminal,
+          tooltip: '容器终端',
+          onPressed: () => push(TerminalPage.route(hostTerminalOwner)),
+        ),
+        const AgentRescanAction(buttonKey: ValueKey('agents-rescan')),
+      ],
       children: [
         // A computer's window has 蜂巢 beside this page already.
         if (!isDesktop) const HiveEntry(),

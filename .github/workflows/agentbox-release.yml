@@ -1,0 +1,216 @@
+name: AgentBox Android Release
+
+# 长期自我迭代自动构建与发布流水线：
+# - 推送 v* 标签（如 git tag v2.2.0 && git push origin v2.2.0）自动构建签名 APK 并发布 GitHub Release
+# - 支持在 GitHub Actions 页面手动触发构建（可选择是否同时创建/更新 Release）
+# - 自动生成 SHA256SUMS 与 update.json，直接对接 App 内置「检查更新」功能（无需任何第三方服务器）
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号（不带 v，留空则自动读取 app/pubspec.yaml）
+        required: false
+        type: string
+      publish_release:
+        description: 构建完成后自动发布到 GitHub Releases
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: agentbox-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  DEBIAN_MIRROR: http://deb.debian.org/debian
+  APT_TARGET_MIRROR: http://deb.debian.org/debian
+  NODE_MIRROR: https://nodejs.org/dist
+  NPM_REGISTRY: https://registry.npmjs.org
+  ANDROID_NDK_VERSION: 29.0.14206865
+
+jobs:
+  build-arm64-apk:
+    name: Build AgentBox ARM64 Slim APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version & build number
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+            DO_RELEASE="true"
+          else
+            VER="${{ inputs.version }}"
+            VER="${VER#v}"
+            if [[ -z "$VER" ]]; then
+              VER="$(grep -E '^version:' app/pubspec.yaml | head -n1 | awk '{print $2}' | cut -d+ -f1)"
+            fi
+            DO_RELEASE="${{ inputs.publish_release }}"
+          fi
+          VC="$(python3 -c 'import datetime; t=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))); print((t.year-2026)*100000000 + t.month*1000000 + t.day*10000 + t.hour*100 + t.minute)')"
+          echo "name=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+          echo "code=$VC" >> "$GITHUB_OUTPUT"
+          echo "publish=$DO_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Building AgentBox v$VER (versionCode=$VC, publish=$DO_RELEASE)"
+
+      - name: Install Linux container build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends debootstrap xz-utils curl python3 binutils
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }}
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${ANDROID_NDK_VERSION}" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "AGENTBOX_NDK_VERSION=${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build native ARM64 C helpers (rootlaunch / hostbridge / ptyhelper)
+        run: bash runtime/native/build-native.sh
+
+      - name: Cache Debian Slim base & Termux downloads
+        uses: actions/cache@v4
+        with:
+          path: /tmp/agentbox-slim-cache
+          key: agentbox-slim-v1-${{ hashFiles('runtime/build-slim-runtime.sh', 'runtime/native/*.c') }}
+          restore-keys: agentbox-slim-v1-
+
+      - name: Build lightweight Debian Slim runtime & host bundle
+        run: |
+          sudo -E SLIM_CACHE=/tmp/agentbox-slim-cache SLIM_WORK=/tmp/agentbox-slim-work \
+            DEBIAN_MIRROR="$DEBIAN_MIRROR" APT_TARGET_MIRROR="$APT_TARGET_MIRROR" \
+            NODE_MIRROR="$NODE_MIRROR" NPM_REGISTRY="$NPM_REGISTRY" \
+            bash runtime/build-slim-runtime.sh
+          sudo chown -R "$(id -u):$(id -g)" runtime/out-slim /tmp/agentbox-slim-cache || true
+
+      - name: Materialize release signing keystore (if Secrets configured)
+        id: sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$KEYSTORE_B64" && -n "$STORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
+            umask 077
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/agentbox-release.jks"
+            cat > app/android/key.properties <<EOF
+          storeFile=$RUNNER_TEMP/agentbox-release.jks
+          storePassword=$STORE_PASS
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASS
+          EOF
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Using release signing keystore ($KEY_ALIAS)"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_* secrets not configured; falling back to ephemeral debug signing key."
+          fi
+
+      - name: Flutter pub get & build ARM64 Release APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release --flavor arm64 --target-platform android-arm64 \
+            --build-name="${{ steps.ver.outputs.name }}" \
+            --build-number="${{ steps.ver.outputs.code }}" \
+            --dart-define="DSH_APP_VERSION=${{ steps.ver.outputs.name }}+1" \
+            --dart-define="AGENTBOX_UPDATE_REPO=${{ github.repository }}"
+
+      - name: Prepare release assets (APK, SHA256SUMS, update.json)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VER="${{ steps.ver.outputs.name }}"
+          TAG="${{ steps.ver.outputs.tag }}"
+          VC="${{ steps.ver.outputs.code }}"
+          APK_NAME="agentbox-${VER}-arm64.apk"
+          cp "app/build/app/outputs/flutter-apk/app-arm64-release.apk" "dist/${APK_NAME}"
+          (cd dist && sha256sum "${APK_NAME}" > SHA256SUMS)
+          SHA="$(awk '{print $1}' dist/SHA256SUMS)"
+          SIZE="$(stat -c%s "dist/${APK_NAME}")"
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          REPO="${{ github.repository }}"
+          python3 - <<PY
+          import json
+          manifest = {
+              "schema": 1,
+              "version": "${VER}+${VC}",
+              "tag": "${TAG}",
+              "title": "AgentBox ${TAG}",
+              "publishedAt": "${NOW}",
+              "notes": "AgentBox ${TAG} (Debian Bookworm Slim + Node 24 + Root Native Chroot + Multi-Agent Ecosystem)",
+              "page": "https://github.com/${REPO}/releases/tag/${TAG}",
+              "assets": {
+                  "arm64": {
+                      "name": "${APK_NAME}",
+                      "url": "https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}",
+                      "size": int("${SIZE}"),
+                      "sha256": "${SHA}",
+                  }
+              }
+          }
+          with open("dist/update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          ls -lh dist/
+          cat dist/SHA256SUMS
+
+      - name: Clean temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/agentbox-release.jks" app/android/key.properties
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentbox-${{ steps.ver.outputs.name }}-arm64
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.ver.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          VER="${{ steps.ver.outputs.name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "AgentBox $TAG" \
+              --notes "### AgentBox $TAG
+
+          - 架构：Android \`arm64-v8a\`（Debian Bookworm Slim + Node 24 + Root 原生 chroot / 免 Root 双模）
+          - 包含资产：\`agentbox-${VER}-arm64.apk\`、\`SHA256SUMS\`、\`update.json\`（支持应用内自动检查更新）
+          - 基于 [ccch1mneyyy/dsh-Go](https://github.com/ccch1mneyyy/dsh-Go)（AGPL-3.0）深度改造"
+          fi

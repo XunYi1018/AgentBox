@@ -11,7 +11,6 @@
 library;
 
 import 'dart:async';
-import 'dart:io' show Platform;
 import 'dart:ui' show Brightness;
 
 import 'package:dsh_client/dsh_client.dart';
@@ -19,7 +18,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../desktop/dsh_presence.dart';
-import '../desktop/platform.dart';
 import '../l10n/l10n.dart';
 import '../remote/computer/computer_link.dart';
 import '../runtime/local_footprint.dart';
@@ -73,27 +71,25 @@ abstract interface class AccountBrowser {
 /// keeps the user next to the app), the default browser as a fallback. OAuth
 /// stays out of embedded WebViews (RFC 8252).
 class SystemAccountBrowser implements AccountBrowser {
-  const SystemAccountBrowser();
+  const SystemAccountBrowser([this._bridge]);
+
+  final RuntimeBridge? _bridge;
 
   @override
   Future<bool> open(Uri url) async {
-    // HarmonyOS's url_launcher answers the in-app mode with a developer's toast,
-    // and desktop platforms open OAuth directly in the system browser.
-    final modes = Platform.operatingSystem == 'ohos' || isDesktop
-        ? const [LaunchMode.externalApplication]
-        : const [LaunchMode.inAppBrowserView, LaunchMode.externalApplication];
-    for (final mode in modes) {
-      try {
-        if (await launchUrl(url, mode: mode)) return true;
-      } catch (_) {
-        // No Custom Tabs provider: try the next mode.
-      }
+    // 统一直接拉起外部默认浏览器以复用已有登录态，不走隔离的内嵌/Custom Tab 浏览器。
+    if (_bridge != null && await _bridge.openExternalBrowser(url.toString())) return true;
+    try {
+      return await launchUrl(url, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      return false;
     }
-    return false;
   }
 }
 
-final accountBrowserProvider = Provider<AccountBrowser>((ref) => const SystemAccountBrowser());
+final accountBrowserProvider = Provider<AccountBrowser>(
+  (ref) => SystemAccountBrowser(ref.read(runtimeBridgeProvider)),
+);
 
 /// Starts the local engine when it is installed but stopped (onboarding can
 /// reach the sign-in step on a relaunch before anything started it).

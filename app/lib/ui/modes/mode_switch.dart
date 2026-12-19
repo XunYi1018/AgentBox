@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/agent_backend_state.dart';
 import '../../state/app_mode_state.dart';
 import '../../state/slim_mode_state.dart';
 import '../../state/ui_mode_state.dart';
@@ -103,6 +104,7 @@ class ModeSheet extends ConsumerWidget {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
     final startup = ref.watch(appModeProvider.select((s) => s.startup));
+    final hasNativeDsh = ref.watch(activeHostHasNativeDshProvider);
     // 精简模式 leaves out the modes put away; a launch into one of them opens 工作.
     final modes = ref.watch(slimModeProvider.select((s) => s.modes));
     String subtitle(AppMode mode) => switch (mode) {
@@ -144,24 +146,24 @@ class ModeSheet extends ConsumerWidget {
                         ),
                     ],
                   ),
-                  // 网页界面 is how the home looks rather than a fourth mode: one row
-                  // under them, so the drawer needs no key of its own for it.
-                  SheetGroup(
-                    margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
-                    children: [
-                      SettingsTile(
-                        key: const ValueKey('mode-web'),
-                        icon: AppIcons.web,
-                        tinted: false,
-                        title: l10n.webSwitchToWeb,
-                        subtitle: l10n.hubInterfaceWebHint,
-                        onTap: () {
-                          Navigator.of(context).popUntil((route) => route.isFirst);
-                          unawaited(ref.read(uiModeProvider.notifier).set(UiMode.web));
-                        },
-                      ),
-                    ],
-                  ),
+                  // 网页界面仅在连接带原生 DSH Web 的主机时展示；纯 AgentBox 容器不再显示 DSH 网页切换残留。
+                  if (hasNativeDsh)
+                    SheetGroup(
+                      margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                      children: [
+                        SettingsTile(
+                          key: const ValueKey('mode-web'),
+                          icon: AppIcons.web,
+                          tinted: false,
+                          title: l10n.webSwitchToWeb,
+                          subtitle: l10n.hubInterfaceWebHint,
+                          onTap: () {
+                            Navigator.of(context).popUntil((route) => route.isFirst);
+                            unawaited(ref.read(uiModeProvider.notifier).set(UiMode.web));
+                          },
+                        ),
+                      ],
+                    ),
                   SheetGroup(
                     margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                     children: [

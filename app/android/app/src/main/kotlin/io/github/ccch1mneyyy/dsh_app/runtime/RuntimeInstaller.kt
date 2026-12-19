@@ -214,6 +214,33 @@ internal fun activateRuntimeUpdate(
 ) {
     val rootfs = File(base, "rootfs")
     if (Files.exists(rootfs.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        if (raw.optInt("schema", 1) == 3) {
+            // Schema 3 极简双层热升级：仅原地替换受管目录（/opt/agent-host 与 /opt/agentbox/bin），
+            // 绝不破坏用户自装的 DSH/Claude/Codex/mcode 等全局包、apt 数据库与 /root 数据。
+            val staging = File(base, "staging")
+            val enginePathsJson = raw.optJSONObject("upgrade")?.optJSONArray("enginePaths")
+            val paths = if (enginePathsJson != null) {
+                List(enginePathsJson.length()) { enginePathsJson.getString(it) }
+            } else {
+                listOf("opt/agent-host", "opt/agentbox/bin")
+            }
+            onLog("[agentbox] hot-updating managed host layer; preserving user container & agents")
+            for (rel in paths) {
+                val src = File(staging, rel)
+                if (!src.exists()) continue
+                val dst = File(rootfs, rel)
+                val backup = File(base, "slim-old-${rel.replace('/', '_')}")
+                backup.deleteRecursivelySafely()
+                dst.parentFile?.mkdirs()
+                if (dst.exists()) dst.renameTo(backup)
+                check(src.renameTo(dst)) { "failed to update $rel" }
+                backup.deleteRecursivelySafely()
+            }
+            sync()
+            publishRuntimeVersion(base, version, ::syncDirectory)
+            staging.deleteRecursivelySafely()
+            return
+        }
         val spec = checkEngineCompatibility(base, raw, version, abi)
         // Finish an interrupted first install before the engine journal can mark it ready.
         if (keep != null && !File(base, "rootfs.version").present()) restoreKept(keep, rootfs, dropKept)
@@ -300,7 +327,8 @@ private fun finishRootfsInstall(
     syncDirectory: (File) -> Unit = ::syncDirectory,
 ) {
     val rootfs = File(base, "rootfs")
-    listOf("root", "root/workspace", "tmp", "dev", "proc", "sys").forEach { File(rootfs, it).mkdirs() }
+    listOf("root", "root/workspace", "tmp", "dev", "proc", "sys", "run/agentbox-host", "sdcard", "var/lib/dsh-app/empty", "var/lib/dsh-app/shm")
+        .forEach { File(rootfs, it).mkdirs() }
     File(rootfs, "tmp").setWritable(true, false)
     // Before the version: until everything kept is back, the runtime reads as not installed.
     if (keep != null) restoreKept(keep, rootfs, dropKept)

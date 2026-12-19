@@ -2,12 +2,13 @@
 // weighs far more than everything else here): it is installed on the host the
 // first time someone picks Claude Code, into the bridge's own data directory,
 // and the bundled backend is pointed at it.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { installPackages } from './package-install.js';
 
-const PACKAGE = '@anthropic-ai/claude-agent-sdk';
+export const CLAUDE_SDK_PACKAGE = '@anthropic-ai/claude-agent-sdk';
+const PACKAGE = CLAUDE_SDK_PACKAGE;
 
 export function claudeSdkDir(dataRoot) {
   return join(dataRoot, 'claude-sdk');
@@ -51,10 +52,25 @@ export async function installClaudeSdk(dataRoot, version, { signal, onProgress, 
   const dir = claudeSdkDir(dataRoot);
   mkdirSync(dir, { recursive: true });
   if (!existsSync(join(dir, 'package.json'))) writeFileSync(join(dir, 'package.json'), '{"private":true}\n');
-  const result = await installPackages([{ name: PACKAGE, version }], { directory: dir, signal, onProgress, env });
-  const ok = result.code === 0 && !signal?.aborted && installedVersion(dir) === version;
+  const wanted = version && version !== 'latest' ? version : 'latest';
+  const result = await installPackages([{ name: PACKAGE, version: wanted }], { directory: dir, signal, onProgress, env });
+  const actual = installedVersion(dir);
+  const ok = result.code === 0 && !signal?.aborted && Boolean(actual) && (wanted === 'latest' || actual === wanted);
   if (signal?.aborted) result.tail.push('SDK installation was cancelled.');
-  else if (result.code === 0 && !ok) result.tail.push(`Expected ${PACKAGE}@${version} was not installed.`);
+  else if (result.code === 0 && !ok) result.tail.push(`Expected ${PACKAGE}@${wanted} was not installed.`);
   onProgress?.({ stage: ok ? 'complete' : 'failed', manager: result.manager?.name });
-  return ok ? { ok: true } : { ok: false, tail: result.tail.slice(-20) };
+  return ok ? { ok: true, version: actual } : { ok: false, tail: result.tail.slice(-20) };
+}
+
+export async function uninstallClaudeSdk(dataRoot, { onProgress } = {}) {
+  const dir = claudeSdkDir(dataRoot);
+  onProgress?.({ stage: 'starting', manager: 'npm' });
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    onProgress?.({ stage: 'complete', manager: 'npm' });
+    return { ok: true };
+  } catch (error) {
+    onProgress?.({ stage: 'failed', manager: 'npm' });
+    return { ok: false, tail: [String(error?.message ?? error)] };
+  }
 }

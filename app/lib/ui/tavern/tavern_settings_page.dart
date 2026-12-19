@@ -95,13 +95,13 @@ List<Widget> tavernSettingsGroups(BuildContext context, WidgetRef ref) {
     children: [
       ...tavernModelRows(context, ref, keyPrefix: 'tavern'),
       const TavernAuxiliaryTile(),
-      // An added channel's key is on that channel.
-      if (settings.activeChannel == null)
+      // 仅在使用传统 DeepSeek 内置渠道且已填写 Key 时展示 Key 入口；其余模型渠道均在「渠道」页统一管理。
+      if (settings.activeChannel == null && hasKey)
         SettingsTile(
           key: const ValueKey('tavern-key'),
-          icon: hasKey ? AppIcons.apiKey : AppIcons.noApiKey,
+          icon: AppIcons.apiKey,
           title: l10n.tavernApiKey,
-          value: Text(hasKey ? l10n.tavernApiKeySet : l10n.tavernApiKeyMissing),
+          value: Text(l10n.tavernApiKeySet),
           onTap: () =>
               Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ApiKeyPage(onboarding: false))),
         ),

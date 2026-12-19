@@ -1,7 +1,4 @@
-// 隐私与分享: what leaves this phone — the links you shared, a configuration
-// to share, anonymous usage statistics, and (when the host has it) the chat
-// log upload to DeepSeek. On HarmonyOS, while the saved credentials can't be
-// read, also the way to clear them.
+// 隐私与分享: 配置分享、OCR 披露与凭证管理（已彻底移除上游匿名遥测与 DeepSeek 日志上传）。
 
 import 'dart:async';
 
@@ -11,26 +8,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../desktop/platform.dart';
 import '../../l10n/l10n.dart';
 import '../../state/credential_recovery.dart';
-import '../../state/engine_settings_state.dart';
-import '../engine_settings/namespace_copy.dart';
 import '../phone/phone_control_screen.dart';
-import '../engine_settings/schema_form.dart';
 import '../share_code/profile_share_sheet.dart';
 import '../share_hosted/hosted_links_tile.dart';
 import '../shell/page_frame.dart';
 import 'credential_recovery_dialog.dart';
 import 'settings_widgets.dart';
-import 'usage_stats_section.dart';
 
 class PrivacyPage extends ConsumerWidget {
   const PrivacyPage({super.key});
 
-  static const logNamespace = 'session-log-deepseek';
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final engine = ref.watch(engineSettingsProvider).value;
     return AppPage.list(
       title: l10n.hubPrivacy,
       children: [
@@ -53,7 +43,17 @@ class PrivacyPage extends ConsumerWidget {
               ),
             ],
           ),
-        const UsageStatsSection(),
+        SettingsSection(
+          title: '本地隐私保护',
+          footer: const Text('AgentBox 已彻底关闭上游匿名统计与自动更新上报，所有容器文件、Agent 配置、Skills 与 MCP 设置均仅保存在本机。'),
+          children: const [
+            SettingsTile(
+              title: '上游遥测与匿名统计',
+              subtitle: '已永久禁用',
+              value: Text('已关闭'),
+            ),
+          ],
+        ),
         if (!isDesktop)
           SettingsSection(
             title: l10n.phoneLocalOcrTitle,
@@ -67,15 +67,6 @@ class PrivacyPage extends ConsumerWidget {
               ),
             ],
           ),
-        if (engine != null && engine.served(logNamespace))
-          ...schemaFormGroups([
-            SchemaFormSection(
-              title: l10n.engineGeneralData,
-              fields: [
-                SchemaFieldSpec(logNamespace, const ['enabled'], copy: copyOf(logNamespace, const ['enabled'])),
-              ],
-            ),
-          ], settings: engine),
       ],
     );
   }

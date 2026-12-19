@@ -19,6 +19,8 @@ const OPENCODE_PROTOCOLS = ['openai', 'anthropic', 'gemini', 'responses'];
 const BUILTIN_SLUGS = {
   claude: 'claude',
   codex: 'codex',
+  'acp:dsh': 'dsh',
+  'acp:mcode': 'mcode',
   'acp:agy': 'agy',
   'acp:pi': 'pi',
   'acp:gemini': 'gemini',

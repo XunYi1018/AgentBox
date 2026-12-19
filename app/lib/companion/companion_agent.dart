@@ -368,7 +368,7 @@ class CompanionAgent extends ChangeNotifier {
     }
     final mode = ref.read(companionModeProvider);
     final connection = ref.read(activeConnectionProvider).value;
-    if (mode == CompanionMode.light || (mode == null && connection == null)) {
+    if (mode == CompanionMode.light || connection == null || !connection.hasDsh) {
       // The existing background route may deliberately be unconfigured while
       // chat has its own valid key/client. Keep those Light contracts separate.
       return forMemory
@@ -377,10 +377,6 @@ class CompanionAgent extends ChangeNotifier {
     }
     // Full keeps its source and tools when only this model round uses the phone.
     final phone = _phoneRoute();
-    if (connection == null) {
-      if (phone.configured) return phone;
-      throw const CompanionHostError(CompanionHostFailure.disconnected);
-    }
     final host = ref.read(activeHostProvider);
     final client = connection.client;
     final scope = ref.read(modelSelectionScopeProvider);

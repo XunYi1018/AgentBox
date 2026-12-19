@@ -1,14 +1,15 @@
 // The app's one [Tavern]: the engine (packages/dsh_tavern) opened on
 // `<app support>/tavern`. It opens asynchronously, so the screens get a
 // [DeferredTavern] that queues calls until it is ready. It follows 酒馆设置's
-// channel and reads that channel's key (the app's DeepSeek key for the
-// built-in one) on every call; the engine never stores a key. Tests swap in
-// the preview stand-in (tavern_preview.dart).
+// channel, supports any OpenAI-compatible provider AND live AgentBox container
+// Agents (`/dsh-go/v1/compat/v1`), without locking the user to DeepSeek.
 
 import 'package:dsh_tavern/dsh_tavern.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../state/agent_backend_state.dart';
+import '../state/agentbox_compat.dart';
 import '../state/settings_state.dart';
 import '../usage/usage_stats.dart';
 import 'deferred_tavern.dart';
@@ -19,6 +20,14 @@ import 'tavern_settings.dart';
 /// Invalidated after a global regex library edit. Cached floors follow it
 /// without reading the editor's list of scripts and large replacement texts.
 final tavernDisplayRulesProvider = Provider<Object>((ref) => Object());
+
+/// 解析「容器 Agent 桥接」时默认选用的已安装 Agent ID。
+String? _fallbackCompatBackend(Ref ref) {
+  final active = ref.read(activeAgentBackendProvider);
+  final installed = ref.read(agentBoxInstalledBackendsProvider);
+  if (active != null && installed.any((b) => b.id == active)) return active;
+  return installed.firstOrNull?.id ?? active;
+}
 
 final tavernProvider = Provider<Tavern>((ref) {
   final tavern = DeferredTavern(() async {
@@ -45,47 +54,85 @@ final tavernProvider = Provider<Tavern>((ref) {
   }());
   ref.onDispose(tavern.close);
   final keys = ref.read(tavernChannelKeysProvider);
-  void configure(TavernSettings settings) =>
-      tavern.configure(tavernModelConfig(settings, appKey: () => ref.read(settingsProvider).apiKey, keys: keys));
-  configure(ref.read(tavernSettingsProvider));
-  ref.listen(tavernSettingsProvider, (_, next) => configure(next));
+  void configure() {
+    if (!ref.mounted) return;
+    final settings = ref.read(tavernSettingsProvider);
+    final compat = ref.read(agentBoxCompatEndpointProvider).value;
+    final fallbackBackend = _fallbackCompatBackend(ref);
+    tavern.configure(
+      tavernModelConfig(
+        settings,
+        appKey: () => ref.read(settingsProvider).apiKey,
+        keys: keys,
+        compat: compat,
+        fallbackCompatBackend: fallbackBackend,
+      ),
+    );
+  }
+
+  configure();
+  ref.listen(tavernSettingsProvider, (_, _) => configure());
+  ref.listen(agentBoxCompatEndpointProvider, (_, _) => configure());
+  ref.listen(activeAgentBackendProvider, (_, _) => configure());
+  ref.listen(agentBoxInstalledBackendsProvider, (_, _) => configure());
+  ref.listen(settingsProvider.select((s) => s.apiKey), (_, _) => configure());
   return tavern;
 });
 
-/// What the engine talks to under [settings]: the channel in use, and the
-/// 辅助模型 when one is chosen. Each key is read on every call, the built-in
-/// channel's from the app's settings ([appKey]).
+/// What the engine talks to under [settings]:
+/// 1) 用户选择的任意 OpenAI 兼容渠道（含 `agentbox://local/v1` 动态容器 Agent 桥接）
+/// 2) 若未手动选渠道且未填 DeepSeek Key，但容器内已有可用 Agent，自动走容器 Agent 桥接
+/// 3) 若用户已填写 DeepSeek API Key，则兼容原有 DeepSeek 官方渠道
 TavernModelConfig tavernModelConfig(
   TavernSettings settings, {
   required String Function() appKey,
   required TavernChannelKeys keys,
+  AgentBoxCompatEndpoint? compat,
+  String? fallbackCompatBackend,
 }) {
-  // DeepSeek's own (null) or an added channel.
+  TavernModelConfig compatConfig(String model, {TavernModelConfig? auxiliary}) => TavernModelConfig(
+    apiKey: () async => compat?.token.isNotEmpty == true ? compat!.token : null,
+    baseUrl: compat?.baseUrl ?? 'http://127.0.0.1:0/dsh-go/v1/compat/v1',
+    model: model,
+    deepseek: false,
+    thinking: false,
+    headers: compat?.headers ?? const {},
+    auxiliary: auxiliary,
+  );
+
   TavernModelConfig config(
     TavernChannel? channel,
     String model, {
     bool thinking = false,
     TavernModelConfig? auxiliary,
-  }) => TavernModelConfig(
-    apiKey: () async {
-      final key = (channel == null ? appKey() : await keys.read(channel.id))?.trim();
-      return key == null || key.isEmpty ? null : key;
-    },
-    baseUrl: channel?.baseUrl ?? tavernDeepSeekBaseUrl,
-    model: model,
-    deepseek: channel?.deepseek ?? true,
-    thinking: thinking,
-    headers: channel?.headers ?? const {},
-    auxiliary: auxiliary,
-  );
+  }) {
+    if (channel != null && isAgentBoxCompatUrl(channel.baseUrl)) {
+      return compatConfig(channel.model, auxiliary: auxiliary);
+    }
+    if (channel == null && appKey().trim().isEmpty && compat != null && fallbackCompatBackend != null) {
+      return compatConfig(agentBoxCompatModelId(fallbackCompatBackend), auxiliary: auxiliary);
+    }
+    return TavernModelConfig(
+      apiKey: () async {
+        final key = (channel == null ? appKey() : await keys.read(channel.id))?.trim();
+        return key == null || key.isEmpty ? null : key;
+      },
+      baseUrl: channel?.baseUrl ?? tavernDeepSeekBaseUrl,
+      model: model,
+      deepseek: channel?.deepseek ?? true,
+      thinking: thinking,
+      headers: channel?.headers ?? const {},
+      auxiliary: auxiliary,
+    );
+  }
+
   final helper = settings.auxiliaryChannel;
   return config(
     settings.activeChannel,
     settings.activeModel,
     thinking: settings.thinking,
-    // 辅助模型: thinking off, as the engine's own choice has it.
     auxiliary: switch (settings.auxiliary) {
-      tavernAuxiliaryDeepSeek => config(null, tavernModels.first),
+      tavernAuxiliaryDeepSeek when appKey().trim().isNotEmpty => config(null, tavernModels.first),
       _ when helper != null => config(helper, helper.model),
       _ => null,
     },
@@ -127,10 +174,15 @@ final tavernPersonaSelectionProvider = FutureProvider.family<PersonaSelection, S
   return ref.watch(tavernProvider).personaSelection(chatId: chatId);
 });
 
-/// No reply can be asked for until a key is in: only DeepSeek's own channel
-/// needs the app's key; an added one brings its own (or needs none).
-final tavernNeedsKeyProvider = Provider<bool>(
-  (ref) =>
-      ref.watch(tavernSettingsProvider.select((s) => s.activeChannel == null)) &&
-      !ref.watch(settingsProvider.select((s) => s.hasApiKey)),
-);
+/// 仅当既没有自定义渠道、也没有可用容器 Agent 桥接、也没有 DeepSeek Key 时才提示配置模型。
+final tavernNeedsKeyProvider = Provider<bool>((ref) {
+  final activeChannel = ref.watch(tavernSettingsProvider.select((s) => s.activeChannel));
+  final compat = ref.watch(agentBoxCompatEndpointProvider).value;
+  final installed = ref.watch(agentBoxInstalledBackendsProvider);
+  if (activeChannel != null) {
+    if (isAgentBoxCompatUrl(activeChannel.baseUrl)) return compat == null;
+    return false;
+  }
+  if (compat != null && installed.isNotEmpty) return false;
+  return !ref.watch(settingsProvider.select((s) => s.hasApiKey));
+});

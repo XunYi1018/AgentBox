@@ -17,6 +17,7 @@ import '../remote/relay/webrtc_peer.dart';
 import '../remote/secret_store.dart';
 import '../remote/ssh/ssh_host_config.dart';
 import '../remote/ssh/ssh_transport.dart';
+import '../runtime/runtime_state.dart';
 import 'sessions_state.dart';
 import 'read_list_epoch.dart';
 
@@ -571,13 +572,10 @@ typedef UrlOpener = Future<bool> Function(Uri url);
 
 final urlOpenerProvider = Provider<UrlOpener>(
   (ref) => (url) async {
-    // HarmonyOS's url_launcher answers the in-app mode with a developer's toast.
-    if (Platform.operatingSystem == 'ohos') return launchUrl(url, mode: LaunchMode.externalApplication);
-    try {
-      return await launchUrl(url, mode: LaunchMode.inAppBrowserView);
-    } catch (_) {
-      return launchUrl(url, mode: LaunchMode.externalApplication);
-    }
+    // 统一直接拉起外部默认浏览器（优先走原生默认浏览器定向 Intent），复用浏览器中已登录的账号。
+    final openedNative = await ref.read(runtimeBridgeProvider).openExternalBrowser(url.toString());
+    if (openedNative) return true;
+    return launchUrl(url, mode: LaunchMode.externalApplication).catchError((_) => false);
   },
 );
 

@@ -58,6 +58,8 @@ class AgentBackendInfo {
     this.stale = false,
     this.loginInSession = false,
     this.installVersion,
+    this.installPackage,
+    this.installManageable = false,
     this.resumable = false,
     this.apiKey,
     this.activeChannel,
@@ -88,6 +90,8 @@ class AgentBackendInfo {
       stale: asBool(map['stale']) ?? false,
       loginInSession: asBool(map['loginInSession']) ?? false,
       installVersion: asString(asMapOrEmpty(map['install'])['version']),
+      installPackage: _nonEmptyString(asMapOrEmpty(map['install'])['package']),
+      installManageable: asBool(asMapOrEmpty(map['install'])['manageable']) ?? false,
       resumable: asBool(map['resumable']) ?? false,
       apiKey: map['apiKey'] == null ? null : AgentApiKey.fromJson(map['apiKey']),
       activeChannel: activeChannelMap == null ? null : AgentActiveChannelSummary.fromJson(activeChannelMap),
@@ -127,8 +131,14 @@ class AgentBackendInfo {
   /// A missing sign-in can be done after the session opens.
   final bool loginInSession;
 
-  /// The Host can install the missing component itself (the Claude SDK).
+  /// The Host can install the missing component itself (or manage the Agent package).
   final String? installVersion;
+
+  /// npm/package name managed by the Host for this backend, when known.
+  final String? installPackage;
+
+  /// Whether the Host supports install / version switch / update / uninstall for this backend.
+  final bool installManageable;
   final bool resumable;
 
   /// The API key new sessions run on instead of the account sign-in (no tail here).
@@ -200,7 +210,12 @@ class AgentBackendInfo {
     'hint': ?hint,
     if (stale) 'stale': true,
     if (loginInSession) 'loginInSession': true,
-    if (installVersion != null) 'install': {'version': installVersion},
+    if (installVersion != null || installManageable || installPackage != null)
+      'install': {
+        'version': ?installVersion,
+        'package': ?installPackage,
+        if (installManageable) 'manageable': true,
+      },
     if (resumable) 'resumable': true,
     if (apiKey case final key?)
       'apiKey': {'id': key.id, 'name': key.name, 'keyTail': ?key.keyTail},
@@ -1228,8 +1243,34 @@ class AgentChannel {
 
   Future<void> removeCustomAgent(String id) => request('custom-agent-remove', {'backend': id});
 
-  Future<AgentInstallResult> installBackend(String backend) async =>
-      AgentInstallResult.fromJson(await request('install', {'backend': backend}, timeout: const Duration(minutes: 10)));
+  Future<AgentInstallResult> installBackend(String backend, {String? version}) async =>
+      AgentInstallResult.fromJson(
+        await request(
+          'install',
+          {'backend': backend, if (version != null && version.trim().isNotEmpty) 'version': version.trim()},
+          timeout: const Duration(minutes: 10),
+        ),
+      );
+
+  Future<AgentInstallResult> uninstallBackend(String backend) async => AgentInstallResult.fromJson(
+    await request('uninstall', {'backend': backend}, timeout: const Duration(minutes: 5)),
+  );
+
+  Future<Map<String, AgentUpdateInfo>> checkAgentUpdates({String? backend}) async {
+    final result = asMapOrEmpty(
+      await request(
+        'check-updates',
+        {'backend': ?backend},
+        timeout: const Duration(seconds: 45),
+      ),
+    );
+    final raw = asMapOrEmpty(result['updates']);
+    final out = <String, AgentUpdateInfo>{};
+    for (final entry in raw.entries) {
+      out[entry.key] = AgentUpdateInfo.fromJson(entry.key, entry.value);
+    }
+    return out;
+  }
 
   Future<Object?> request(
     String op,

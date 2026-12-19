@@ -104,10 +104,12 @@ class LocalConnectionController extends AsyncNotifier<HostConnection?> {
     final endpoint = r.watch(
       localRuntimeProvider.select((s) {
         final st = s.status;
-        return st.phase == RuntimePhase.running ? (st.baseUrl, st.token) : (null, null);
+        return st.phase == RuntimePhase.running
+            ? (st.baseUrl, st.token, st.isSlimRuntime || st.dshVersion == 'unbundled')
+            : (null, null, false);
       }),
     );
-    final (baseUrl, token) = endpoint;
+    final (baseUrl, token, isSlim) = endpoint;
     if (baseUrl == null || token == null) return null;
 
     if (ContainerPaths.enabled) {
@@ -117,6 +119,29 @@ class LocalConnectionController extends AsyncNotifier<HostConnection?> {
         await r.read(workspacePrefsProvider.notifier).relocate(paths);
       }
       if (!r.mounted) return null;
+    }
+
+    // 极简容器模式（AgentBox）：本机只运行纯 Node agent-host，不启动也不连接 dsh web。
+    if (isSlim) {
+      final uri = Uri.parse(baseUrl);
+      final authority = '${uri.host}:${uri.port}';
+      final conn = DshConnection(
+        uri,
+        cookie: DshCookie(name: 'dsh-go-agents-auth', value: token, authority: authority),
+      );
+      final health = await conn.checkHealth(timeout: const Duration(seconds: 10));
+      if (!r.mounted) {
+        conn.close();
+        return null;
+      }
+      if (health != DshHealth.ok) {
+        conn.close();
+        throw DshTransportException('local agent-host health check returned ${health.name}');
+      }
+      final client = DshClient(conn)..agentHost = () async => conn;
+      r.onDispose(() => unawaited(client.close()));
+      final connection = HostConnection(client: client, isLocal: true, hasDsh: false);
+      return connection;
     }
 
     final client = await r.read(localClientConnectorProvider)(baseUri: Uri.parse(baseUrl), token: token);
@@ -268,8 +293,8 @@ final hostLinkProvider = Provider.autoDispose.family<HostLink?, HostRef>((ref, h
         road: road,
         name: ref.read(hostNameProvider(host)) ?? '',
         kicks: ref.read(networkKicksProvider),
-        autoStartDsh: !host.isThisComputer || ref.read(agentBackendChoiceProvider) == null,
-        shouldStartDsh: host.isThisComputer ? () => ref.read(agentBackendChoiceProvider) == null : null,
+        autoStartDsh: false,
+        shouldStartDsh: () => false,
       );
       StreamSubscription<HostLinkStatus>? dshStartSub;
       if (host.isThisComputer) {

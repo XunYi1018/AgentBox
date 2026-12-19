@@ -64,10 +64,15 @@ class CompanionMind {
   final String apiKey;
 
   /// DeepSeek's own service, in either format: it thinks unless told not to.
-  bool get deepSeek => Uri.parse(baseUrl).host == 'api.deepseek.com';
+  bool get deepSeek => Uri.tryParse(baseUrl)?.host == 'api.deepseek.com';
 
-  /// A typed address may need no key (a model on the person's own computer).
-  bool get configured => apiKey.trim().isNotEmpty || (keyRef == null && !deepSeek);
+  /// 指向当前容器/主机本地 AgentBox OpenAI 兼容桥接。
+  bool get isAgentBox => provider == 'agentbox' || baseUrl.startsWith('agentbox://');
+
+  /// A typed address may need no key (a model on the person's own computer);
+  /// 未解析的 agentbox:// 占位地址需等容器启动解析为真实 http 端点后才算就绪。
+  bool get configured =>
+      !baseUrl.startsWith('agentbox://') && (apiKey.trim().isNotEmpty || (keyRef == null && !deepSeek));
 
   Uri get endpoint => phoneOperatorEndpoint(api, baseUrl)!;
 

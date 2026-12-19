@@ -35,6 +35,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../runtime/runtime_state.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/model_channels_state.dart';
 import '../bots/bot_sheets.dart' show confirmDelete;
@@ -519,8 +520,21 @@ class _ProviderLoginPageState extends ConsumerState<_ProviderLoginPage> {
     }
   }
 
-  void _open(String url) =>
-      unawaited(launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication).catchError((_) => false));
+  void _open(String url) {
+    unawaited(() async {
+      var opened = await ref.read(runtimeBridgeProvider).openExternalBrowser(url);
+      if (!opened) {
+        opened = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication).catchError((_) => false);
+      }
+      if (!opened && mounted) {
+        await Clipboard.setData(ClipboardData(text: url));
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(const SnackBar(content: Text('未能自动打开外部浏览器，已复制登录链接')));
+      }
+    }());
+  }
 
   void _copyCode() {
     unawaited(Clipboard.setData(ClipboardData(text: _job!.code!)));

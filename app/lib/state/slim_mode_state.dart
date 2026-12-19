@@ -67,23 +67,46 @@ class SlimModeController extends Notifier<SlimModeState> {
   /// Done once the stored choice is read (or found unreadable).
   Future<void> get ready => _loaded;
 
+  // AgentBox 默认隐藏伙伴/酒馆/鲸屿/社区，保留桌宠（含内置 Gemini 猫娘）默认可见。
+  static final Set<SlimFeature> defaultHidden = Set<SlimFeature>.unmodifiable(const {
+    SlimFeature.companion,
+    SlimFeature.tavern,
+    SlimFeature.whaleIsland,
+    SlimFeature.community,
+  });
+
+  /// 彻底下线的原版 DSH 社区与鲸屿项，即使旧缓存里未隐藏也强制保持关闭。
+  static const Set<SlimFeature> permanentlyHidden = {
+    SlimFeature.whaleIsland,
+    SlimFeature.community,
+  };
+
   @override
   SlimModeState build() {
     _loaded = _load();
-    return const SlimModeState();
+    return SlimModeState(hidden: defaultHidden);
   }
 
   Future<void> _load() async {
-    var hidden = const <SlimFeature>{};
+    var hidden = defaultHidden;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final names = SlimFeature.values.asNameMap();
-      hidden = {for (final name in prefs.getStringList(key) ?? const <String>[]) ?names[name]};
+      final stored = prefs.getStringList(key);
+      if (stored != null) {
+        final names = SlimFeature.values.asNameMap();
+        hidden = {...permanentlyHidden, for (final name in stored) ?names[name]};
+        // 首次从旧版默认全隐藏升级时自动放开桌宠开关，方便直接使用 Gemini 猫娘
+        if (prefs.getBool('agentbox.pets_unhidden_v1') != true) {
+          hidden = hidden.difference({SlimFeature.pets});
+          await prefs.setBool('agentbox.pets_unhidden_v1', true);
+          await prefs.setStringList(key, [for (final f in SlimFeature.values) if (hidden.contains(f)) f.name]);
+        }
+      }
     } catch (_) {
-      // No preferences backend (tests) or an unreadable store: everything shows.
+      // No preferences backend (tests) or an unreadable store: keep AgentBox slim default.
     }
     // A choice made while reading back wins over the stored value.
-    if (ref.mounted && !state.loaded) state = SlimModeState(hidden: hidden, loaded: true);
+    if (ref.mounted && !state.loaded) state = SlimModeState(hidden: Set<SlimFeature>.unmodifiable(hidden), loaded: true);
   }
 
   /// Puts [hidden] away and brings back everything else.

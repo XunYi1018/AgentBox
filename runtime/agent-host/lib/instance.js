@@ -56,10 +56,31 @@ export async function lastHost(dataRoot) {
 }
 
 /** Records [instance] as the host of [dataRoot]; answers how to take that back. */
-export async function claimHost(dataRoot, instance) {
+export async function claimHost(dataRoot, instance, { replace = false } = {}) {
   return claim(fileOf(dataRoot), JSON.stringify(instance), async left => {
     const running = await answering(left, instance);
-    if (running) throw Object.assign(new Error(`an agent host is already running (pid ${running.pid})`), { code: 'already-running' });
+    if (!running) return false;
+    if (!replace) {
+      throw Object.assign(new Error(`an agent host is already running (pid ${running.pid})`), { code: 'already-running' });
+    }
+    // 接管模式：先通过 HTTP 请求旧实例优雅退出，再发送 SIGTERM/SIGKILL 兜底，避免容器重启报 exit code 3
+    try {
+      await callHost(running, '/dsh-go/v1/agent-host', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'stop' }),
+      });
+    } catch {}
+    if (Number.isInteger(running.pid) && running.pid > 0 && running.pid !== process.pid) {
+      try { process.kill(running.pid, 'SIGTERM'); } catch {}
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline && alive(running.pid)) {
+        await delay(80);
+      }
+      if (alive(running.pid)) {
+        try { process.kill(running.pid, 'SIGKILL'); } catch {}
+        await delay(150);
+      }
+    }
     return false;
   });
 }

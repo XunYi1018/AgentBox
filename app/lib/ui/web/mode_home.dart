@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../runtime/android_background_turns.dart';
+import '../../state/agent_backend_state.dart';
 import '../../state/sessions_state.dart';
 import '../../state/ui_mode_state.dart';
 import '../modes/mode_switch.dart';
@@ -50,7 +51,8 @@ class _ModeHomeState extends ConsumerState<ModeHome> {
       _handoff = id == null ? const DshWebTarget(newSession: true) : DshWebTarget(sessionId: id);
     }
     _shown = mode.mode;
-    final Widget home = mode.web
+    final useWeb = mode.web && ref.watch(activeHostHasNativeDshProvider);
+    final Widget home = useWeb
         ? KeyedSubtree(
             key: const ValueKey(UiMode.web),
             child: widget.web?.call(_handoff) ?? WebHome(initial: _handoff),

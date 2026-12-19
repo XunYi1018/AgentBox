@@ -216,6 +216,13 @@ class RuntimeStatus {
     this.workspaceShareEnabled = false,
     this.rootMaintenanceEnabled = false,
     this.documentsAuthority,
+    this.isSlimRuntime = false,
+    this.distro,
+    this.rootModeEnabled = false,
+    this.rootAvailable = false,
+    this.rootModeActive = false,
+    this.hostBridgeEnabled = false,
+    this.hostExecUid = 0,
   });
 
   const RuntimeStatus.unknown() : this(phase: RuntimePhase.notInstalled);
@@ -320,7 +327,29 @@ class RuntimeStatus {
   /// Android: dynamic DocumentsProvider authority (`<packageName>.documents`).
   final String? documentsAuthority;
 
+  /// AgentBox 极简双层容器标识（schema=3，纯 agent-host，不绑死 dsh web）。
+  final bool isSlimRuntime;
+
+  /// 容器发行版标识（如 `debian-bookworm-slim`）。
+  final String? distro;
+
+  /// Root 增强模式配置与实时探测状态。
+  final bool rootModeEnabled;
+  final bool rootAvailable;
+  final bool rootModeActive;
+
+  /// 宿主命令直通桥接（Unix Socket）开关与执行 UID（0=Root, 2000=Shell）。
+  final bool hostBridgeEnabled;
+  final int hostExecUid;
+
   Map<String, Object?> get launchDiagnostics => {
+    'isSlimRuntime': isSlimRuntime,
+    'distro': distro,
+    'rootModeEnabled': rootModeEnabled,
+    'rootAvailable': rootAvailable,
+    'rootModeActive': rootModeActive,
+    'hostBridgeEnabled': hostBridgeEnabled,
+    'hostExecUid': hostExecUid,
     'directEngineEnabled': directEngineEnabled,
     'directEngineAvailable': directEngineAvailable,
     'directEngineActive': directEngineActive,
@@ -398,6 +427,13 @@ class RuntimeStatus {
     workspaceShareEnabled: map['workspaceShareEnabled'] == true,
     rootMaintenanceEnabled: map['rootMaintenanceEnabled'] == true,
     documentsAuthority: map['documentsAuthority'] as String?,
+    isSlimRuntime: map['isSlimRuntime'] == true,
+    distro: map['distro'] as String?,
+    rootModeEnabled: map['rootModeEnabled'] == true,
+    rootAvailable: map['rootAvailable'] == true,
+    rootModeActive: map['rootModeActive'] == true,
+    hostBridgeEnabled: map['hostBridgeEnabled'] == true,
+    hostExecUid: (map['hostExecUid'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -501,6 +537,105 @@ class StorageAccess {
   final bool permission;
   final bool legacy;
   final String guestPath;
+}
+
+/// Root 与 Shizuku 特权授权通道当前可用性快照。
+class PrivilegedGrantStatus {
+  const PrivilegedGrantStatus({
+    this.rootAvailable = false,
+    this.rootSuPath,
+    this.shizukuInstalled = false,
+    this.shizukuRunning = false,
+    this.shizukuGranted = false,
+    this.shizukuUid,
+    this.vendor,
+    this.sdkInt = 0,
+  });
+
+  factory PrivilegedGrantStatus.fromMap(Map<Object?, Object?> map) => PrivilegedGrantStatus(
+    rootAvailable: map['rootAvailable'] == true,
+    rootSuPath: map['rootSuPath'] as String?,
+    shizukuInstalled: map['shizukuInstalled'] == true,
+    shizukuRunning: map['shizukuRunning'] == true,
+    shizukuGranted: map['shizukuGranted'] == true,
+    shizukuUid: (map['shizukuUid'] as num?)?.toInt(),
+    vendor: map['vendor'] as String?,
+    sdkInt: (map['sdkInt'] as num?)?.toInt() ?? 0,
+  );
+
+  final bool rootAvailable;
+  final String? rootSuPath;
+  final bool shizukuInstalled;
+  final bool shizukuRunning;
+  final bool shizukuGranted;
+  final int? shizukuUid;
+  final String? vendor;
+  final int sdkInt;
+
+  bool get anyReady => rootAvailable || shizukuGranted;
+}
+
+/// 单项系统权限特权授权结果。
+class PrivilegedGrantItem {
+  const PrivilegedGrantItem({
+    required this.id,
+    required this.title,
+    required this.ok,
+    this.verified = false,
+    this.exitCode = 0,
+  });
+
+  factory PrivilegedGrantItem.fromMap(Map<Object?, Object?> map) => PrivilegedGrantItem(
+    id: (map['id'] as String?) ?? '',
+    title: (map['title'] as String?) ?? '',
+    ok: map['ok'] == true,
+    verified: map['verified'] == true,
+    exitCode: (map['exitCode'] as num?)?.toInt() ?? -1,
+  );
+
+  final String id;
+  final String title;
+  final bool ok;
+  final bool verified;
+  final int exitCode;
+}
+
+/// Root / Shizuku 一键批量授权汇总结果。
+class PrivilegedGrantResult {
+  const PrivilegedGrantResult({
+    required this.ok,
+    required this.channel,
+    this.grantedCount = 0,
+    this.totalCount = 0,
+    this.xiaomiOpsGranted = false,
+    this.items = const [],
+    this.error,
+  });
+
+  factory PrivilegedGrantResult.fromMap(Map<Object?, Object?> map) {
+    final rawItems = map['items'];
+    return PrivilegedGrantResult(
+      ok: map['ok'] == true,
+      channel: (map['channel'] as String?) ?? 'none',
+      grantedCount: (map['grantedCount'] as num?)?.toInt() ?? 0,
+      totalCount: (map['totalCount'] as num?)?.toInt() ?? 0,
+      xiaomiOpsGranted: map['xiaomiOpsGranted'] == true,
+      items: [
+        if (rawItems is List)
+          for (final item in rawItems)
+            if (item is Map) PrivilegedGrantItem.fromMap(item.cast<Object?, Object?>()),
+      ],
+      error: map['error'] as String?,
+    );
+  }
+
+  final bool ok;
+  final String channel;
+  final int grantedCount;
+  final int totalCount;
+  final bool xiaomiOpsGranted;
+  final List<PrivilegedGrantItem> items;
+  final String? error;
 }
 
 sealed class RuntimeEvent {
@@ -759,6 +894,90 @@ class RuntimeBridge {
   Future<void> setDirectEngine(bool enabled) => _methods.invokeMethod<void>('setDirectEngine', {'enabled': enabled});
   Future<void> setTawcEngine(bool enabled) => _methods.invokeMethod<void>('setTawcEngine', {'enabled': enabled});
 
+  /// 主动检测设备 Root (`su`) 与隔离挂载命名空间能力。
+  Future<({bool available, String detail})> probeRoot() async {
+    try {
+      final map = await _methods.invokeMapMethod<Object?, Object?>('probeRoot');
+      return (
+        available: map?['available'] == true,
+        detail: (map?['detail'] as String?) ?? '',
+      );
+    } on MissingPluginException {
+      return (available: false, detail: 'unsupported');
+    }
+  }
+
+  /// 查询 Root 与 Shizuku 特权授权通道当前可用性。
+  Future<PrivilegedGrantStatus> privilegedGrantStatus() async {
+    try {
+      final map = await _methods.invokeMapMethod<Object?, Object?>('privilegedGrantStatus');
+      return PrivilegedGrantStatus.fromMap(map ?? const {});
+    } on MissingPluginException {
+      return const PrivilegedGrantStatus();
+    }
+  }
+
+  /// 发起 Shizuku 运行时权限申请并等待结果。
+  Future<({bool ok, bool granted, String? reason})> requestShizukuPermission() async {
+    try {
+      final map = await _methods.invokeMapMethod<Object?, Object?>('requestShizukuPermission');
+      return (
+        ok: map?['ok'] == true,
+        granted: map?['granted'] == true,
+        reason: map?['reason'] as String?,
+      );
+    } on MissingPluginException {
+      return (ok: false, granted: false, reason: 'unsupported');
+    }
+  }
+
+  /// 通过 Root 或 Shizuku 一键完成全部系统权限授权。
+  Future<PrivilegedGrantResult> grantAllPermissions({
+    String channel = 'auto',
+    bool includeAccessibility = true,
+  }) async {
+    try {
+      final map = await _methods.invokeMapMethod<Object?, Object?>('grantAllPermissions', {
+        'channel': channel,
+        'includeAccessibility': includeAccessibility,
+      });
+      return PrivilegedGrantResult.fromMap(map ?? const {});
+    } on MissingPluginException {
+      return const PrivilegedGrantResult(ok: false, channel: 'none', error: '当前平台不支持特权一键授权');
+    }
+  }
+
+  /// 切换 Root 原生 chroot 模式（下次启动容器生效）。
+  Future<void> setRootMode(bool enabled) => _methods.invokeMethod<void>('setRootMode', {'enabled': enabled});
+
+  /// 切换容器内 Android 宿主命令直通桥接开关。
+  Future<void> setHostBridge(bool enabled) => _methods.invokeMethod<void>('setHostBridge', {'enabled': enabled});
+
+  /// 设置宿主命令直通的执行身份（0 = Root, 2000 = Shell）。
+  Future<void> setHostExecUid(int uid) => _methods.invokeMethod<void>('setHostExecUid', {'uid': uid});
+
+  /// 将当前容器打包导出为 `.tar.gz` 备份文件。
+  Future<({String path, int bytes})> exportContainer({String? destPath}) async {
+    final map = await _methods.invokeMapMethod<Object?, Object?>(
+      'exportContainer',
+      destPath == null ? null : {'destPath': destPath},
+    );
+    return (
+      path: (map?['path'] as String?) ?? '',
+      bytes: (map?['bytes'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /// 导入自定义 Linux arm64 Rootfs 压缩包（`.tar.xz` / `.tar.gz` / `.tar`）。
+  Future<({bool ok, String? distro, String? nodeVersion})> importRootfs(String srcPath) async {
+    final map = await _methods.invokeMapMethod<Object?, Object?>('importRootfs', {'source': srcPath});
+    return (
+      ok: map?['ok'] == true,
+      distro: map?['distro'] as String?,
+      nodeVersion: map?['nodeVersion'] as String?,
+    );
+  }
+
   /// Output around the last failure, tokens masked.
   Future<List<String>> failureLog() async => (await _methods.invokeListMethod<String>('failureLog')) ?? const [];
 
@@ -771,6 +990,17 @@ class RuntimeBridge {
 
   /// Opens Android's "All files access" page for this app (fallback when legacy access is off).
   Future<bool> openAllFilesAccess() async => await _methods.invokeMethod<bool>('openAllFilesAccess') ?? false;
+
+  /// 使用系统外部默认浏览器打开 URL（保留已有账号登录态，绝不走内置浏览器或 Custom Tab）。
+  Future<bool> openExternalBrowser(String url) async {
+    try {
+      return await _methods.invokeMethod<bool>('openExternalBrowser', {'url': url}) ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 
   /// Optional native background protection; old hosts expose no switches.
   Future<BackgroundProtection?> backgroundProtection() async {

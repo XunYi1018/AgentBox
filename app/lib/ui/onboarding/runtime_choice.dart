@@ -85,9 +85,9 @@ class _RuntimeChoiceViewState extends ConsumerState<RuntimeChoiceView> {
       localDetail = l10n.localEnvLowStorage(footprint.requiredRoundedMb!);
       localWarn = true;
     } else if (footprint?.unpackedMb case final unpacked?) {
-      localDetail = l10n.localEnvThisPhoneDetail(LocalFootprint.round(unpacked), LocalFootprint.engineMemoryMb);
+      localDetail = 'Debian Bookworm Slim · 约 ${LocalFootprint.round(unpacked)} MB 存储 · 空载约 65 MB 内存';
     } else {
-      localDetail = l10n.localEnvThisPhoneDetailShort(LocalFootprint.engineMemoryMb);
+      localDetail = 'Debian Bookworm Slim · 约 270 MB 存储 · 空载约 65 MB 内存';
     }
 
     return OnboardingScaffold(
@@ -96,14 +96,14 @@ class _RuntimeChoiceViewState extends ConsumerState<RuntimeChoiceView> {
         const Spacer(),
         OnboardingHeader(
           icon: AppIcons.remoteHost,
-          title: onTavern == null ? l10n.localEnvChooseTitle : l10n.localEnvChooseUseTitle,
+          title: '选择运行方式',
           message: l10n.localEnvChooseMessage,
         ),
         const SizedBox(height: 28),
         RuntimeOptionCard(
           key: const ValueKey('runtime-option-local'),
           icon: AppIcons.thisPhone,
-          title: l10n.commonThisPhone,
+          title: '本机轻量容器',
           detail: localDetail,
           detailColor: localWarn ? colors.warning : null,
           selected: selected == RuntimeOption.local,
@@ -114,22 +114,11 @@ class _RuntimeChoiceViewState extends ConsumerState<RuntimeChoiceView> {
           key: const ValueKey('runtime-option-remote'),
           icon: AppIcons.computer,
           title: l10n.commonRemoteHost,
-          detail: light ? l10n.performanceRemoteHint : l10n.localEnvRemoteDetail,
+          detail: light ? l10n.performanceRemoteHint : '连接电脑或服务器上的 Agent Host（SSH / 局域网配对）',
           recommended: available && suggested == RuntimeOption.remote,
           selected: selected == RuntimeOption.remote,
           onTap: () => setState(() => _picked = RuntimeOption.remote),
         ),
-        if (onTavern != null) ...[
-          const SizedBox(height: RuntimeOptionCard.gap),
-          RuntimeOptionCard(
-            key: const ValueKey('runtime-option-tavern'),
-            icon: AppIcons.tavern,
-            title: l10n.localEnvTavernTitle,
-            detail: l10n.localEnvTavernDetail,
-            selected: selected == RuntimeOption.tavern,
-            onTap: () => setState(() => _picked = RuntimeOption.tavern),
-          ),
-        ],
         const Spacer(flex: 2),
         const SizedBox(height: 24),
         FilledButton(

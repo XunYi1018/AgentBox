@@ -11,6 +11,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../remote/agent_engine_bar.dart';
+import '../remote/agents_page.dart';
+import '../terminal/terminal_page.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../plugins/native/native_model.dart' show NativeAction;
@@ -222,13 +224,56 @@ class SessionsDrawer extends ConsumerWidget {
           onClose();
         },
       ),
-      AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), onLeave: onClose),
+      if (ref.watch(activeHostHasNativeDshProvider))
+        AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), onLeave: onClose),
       SessionSearchBar(
         onClose: onClose,
         trailing: switcher ? null : _ViewOptionsKey(onClose: onClose, besideSearch: true),
       ),
       // Whose conversations the list below is.
       AgentEngineBar(onLeave: onClose),
+      // AgentBox 独立容器高频快捷入口（管理 Agent + 打开独立容器终端）
+      if (!ref.watch(activeHostHasNativeDshProvider))
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const ValueKey('drawer-agentbox-agents'),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).push(AgentsPage.route());
+                    Future<void>.delayed(AppMotion.slow, onClose);
+                  },
+                  icon: const Icon(AppIcons.configure, size: 16),
+                  label: const Text('Agent 管理', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const ValueKey('drawer-agentbox-terminal'),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  onPressed: ref.watch(activeConnectionProvider).value != null
+                      ? () {
+                          Navigator.of(context).push(TerminalPage.route(hostTerminalOwner));
+                          Future<void>.delayed(AppMotion.slow, onClose);
+                        }
+                      : null,
+                  icon: const Icon(AppIcons.terminal, size: 16),
+                  label: const Text('容器终端', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ),
+            ],
+          ),
+        ),
       // 伙伴小屋 has a fixed place here, whatever list or host is showing.
       if (companion)
         CompanionDrawerRow(
@@ -510,7 +555,7 @@ class DrawerSessionList extends ConsumerWidget {
     if (scope == null) {
       // A computer whose DSH does not run has no conversations to list: that is no failure.
       if (ref.watch(activeConnectionProvider.select((c) => c.value?.hasDsh == false))) {
-        return _Centered(child: EmptyView(compact: true, title: l10n.computerNoChatsYet));
+        return const _Centered(child: EmptyView(compact: true, title: '安装并选择 Agent 后，对话会列在这里'));
       }
       final liveConn = ref.watch(readListLiveConnectionProvider);
       if (liveConn == null && !sessions.isLoading) return const _EmptyState();

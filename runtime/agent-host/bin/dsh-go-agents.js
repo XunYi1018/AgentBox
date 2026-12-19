@@ -21,14 +21,28 @@ const ALREADY_RUNNING = 3, RESTART = 75;
 const log = message => console.error(cleanAgentDiagnostic(String(message)));
 
 const commands = {
-  async serve({ host, port, dataRoot }) {
+  async serve({ host, port, dataRoot, replace }) {
     const supervised = process.env.DSH_GO_HOST_SUPERVISED === '1';
     delete process.env.DSH_GO_HOST_SUPERVISED; // not for the agents it starts
+    let exiting = false;
+    const forceExit = code => {
+      if (exiting) return;
+      exiting = true;
+      const timer = setTimeout(() => process.exit(code), 1500);
+      timer.unref?.();
+      service.close()
+        .catch(failure => { log(failure.message); process.exitCode = 1; })
+        .finally(() => {
+          clearTimeout(timer);
+          process.exit(process.exitCode ?? code);
+        });
+    };
     const service = await startAgentHost({
-      host, port, dataRoot, logger: { debug: log, warn: log },
+      host, port, dataRoot, replace, logger: { debug: log, warn: log },
+      onStop: () => process.exit(process.exitCode ?? 0),
       ...supervised ? { build: await contentHash(), onRestart: () => process.exit(RESTART) } : {},
     });
-    const end = () => { service.close().catch(failure => { log(failure.message); process.exitCode = 1; }); };
+    const end = () => forceExit(0);
     process.on('SIGTERM', end);
     process.on('SIGINT', end);
     if (!supervised) console.log(service.url);
@@ -71,6 +85,7 @@ try {
     options: {
       host: { type: 'string' }, port: { type: 'string', default: '0' }, data: { type: 'string' },
       id: { type: 'string', default: VERSION }, json: { type: 'boolean' }, version: { type: 'boolean' },
+      replace: { type: 'boolean' },
     },
   });
   if (values.version) {
@@ -82,7 +97,7 @@ try {
     if (values.host === '' || values.data === '') throw new Error('--host and --data must not be empty');
     const dataRoot = values.data && resolve(values.data);
     const args = ['--port', values.port, ...values.host ? ['--host', values.host] : [], ...dataRoot ? ['--data', dataRoot] : []];
-    await commands[command]({ host: values.host, port, dataRoot, args, rest, id: values.id, json: values.json });
+    await commands[command]({ host: values.host, port, dataRoot, args, rest, id: values.id, json: values.json, replace: Boolean(values.replace) });
   }
 } catch (failure) {
   log(failure.message);

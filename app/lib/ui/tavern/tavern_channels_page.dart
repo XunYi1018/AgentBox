@@ -10,8 +10,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/agentbox_compat.dart';
 import '../../state/provider_keys.dart';
 import '../../state/providers_state.dart';
+import '../../state/settings_state.dart';
 import '../../tavern/tavern_channels.dart';
 import '../../tavern/tavern_settings.dart';
 import '../bots/bot_sheets.dart' show confirmDelete;
@@ -35,6 +37,23 @@ class TavernChannelsPage extends ConsumerWidget {
     final settings = ref.watch(tavernSettingsProvider);
     final controller = ref.read(tavernSettingsProvider.notifier);
     final active = settings.activeChannel;
+    final hasDeepSeekKey = ref.watch(settingsProvider.select((s) => s.hasApiKey));
+    final compat = ref.watch(agentBoxCompatEndpointProvider).value;
+    final installedAgents = ref.watch(agentBoxInstalledBackendsProvider);
+    final customChannels = [for (final c in settings.channels) if (!isAgentBoxCompatUrl(c.baseUrl)) c];
+
+    Future<void> selectContainerAgent(String backendId, String label) async {
+      final channel = TavernChannel(
+        id: 'agentbox:$backendId',
+        name: '$label（容器 Agent）',
+        baseUrl: agentBoxCompatScheme,
+        model: agentBoxCompatModelId(backendId),
+        deepseek: false,
+      );
+      await controller.saveChannel(channel, key: '');
+      await controller.setChannel(channel.id);
+    }
+
     Widget row({
       required String id,
       required String title,
@@ -64,17 +83,30 @@ class TavernChannelsPage extends ConsumerWidget {
     return AppPage.list(
       title: l10n.tavernChannel,
       children: [
-        SheetGroup(
-          margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          children: [
-            row(
-              id: 'deepseek',
-              title: l10n.tavernChannelDeepSeek,
-              subtitle: l10n.tavernChannelDeepSeekNote,
-              checked: active == null,
-              onTap: () => unawaited(controller.setChannel(null)),
+        if (installedAgents.isNotEmpty)
+          SettingsSection(
+            title: '容器内 Agent（免 API Key）',
+            footer: Text(
+              compat == null
+                  ? '容器启动后即可通过本地桥接直接调用任意已登录 Agent，无需额外配置 API Key。'
+                  : '直接复用容器内已登录的 Antigravity / MiniMax Code / DSH / Pi 等 Agent 能力。',
             ),
-            for (final channel in settings.channels)
+            children: [
+              for (final agent in installedAgents)
+                row(
+                  id: 'agentbox-${agent.id}',
+                  title: agent.label,
+                  subtitle: agent.signInMissing ? '需先在 Agent 管理中完成登录' : '容器直连 · 免 API Key',
+                  checked: active?.id == 'agentbox:${agent.id}' ||
+                      (active == null && !hasDeepSeekKey && compat != null && agent.id == installedAgents.first.id),
+                  onTap: () => unawaited(selectContainerAgent(agent.id, agent.label)),
+                ),
+            ],
+          ),
+        SettingsSection(
+          title: '自定义模型渠道（支持 Gemini / MiniMax / OpenAI / Claude / 本地等）',
+          children: [
+            for (final channel in customChannels)
               row(
                 id: channel.id,
                 title: channel.name,
@@ -87,14 +119,28 @@ class TavernChannelsPage extends ConsumerWidget {
               key: const ValueKey('tavern-channel-add'),
               icon: AppIcons.add,
               title: l10n.tavernChannelAdd,
+              subtitle: '支持任意 OpenAI 兼容接口（内置 Gemini / MiniMax / OpenAI / Ollama 快捷预设）',
               onTap: () => unawaited(Navigator.of(context).push(TavernChannelEditPage.route(null))),
             ),
           ],
         ),
+        if (hasDeepSeekKey)
+          SettingsSection(
+            title: '内置直连',
+            children: [
+              row(
+                id: 'deepseek',
+                title: l10n.tavernChannelDeepSeek,
+                subtitle: l10n.tavernChannelDeepSeekNote,
+                checked: active == null,
+                onTap: () => unawaited(controller.setChannel(null)),
+              ),
+            ],
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(32, 0, 32, 24),
           child: Text(
-            l10n.tavernChannelsNote,
+            '酒馆已完全解耦：可直接调用容器内已登录 Agent，也可添加任意 OpenAI 兼容模型渠道，不再局限于 DeepSeek。',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
           ),
         ),
@@ -293,6 +339,41 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
     final page = AppPage.list(
       title: widget.channel == null ? l10n.tavernChannelAdd : l10n.tavernChannelEdit,
       children: [
+        if (widget.channel == null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('常用服务商一键填入', style: Theme.of(context).textTheme.labelMedium),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final preset in agentBoxProviderPresets)
+                      if (preset.api == ProviderApi.openaiCompletions)
+                        ActionChip(
+                          key: ValueKey('tavern-preset-${preset.id}'),
+                          visualDensity: VisualDensity.compact,
+                          label: Text(preset.name),
+                          onPressed: () {
+                            Feel.tick();
+                            setState(() {
+                              _name.text = preset.name;
+                              _baseUrl.text = preset.baseUrl;
+                              _model.text = preset.model;
+                              _deepseek = preset.deepseek;
+                              _baseUrlError = null;
+                              _modelError = null;
+                            });
+                          },
+                        ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         if (appProviders.isNotEmpty)
           SettingsSection(
             title: l10n.tavernChannelCopyFromApp,
@@ -602,13 +683,20 @@ Future<void> _pickAuxiliary(BuildContext context) => showAppSheet<void>(
                   margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                   children: [
                     row('auto', l10n.tavernAuxiliaryAuto, l10n.tavernAuxiliaryAutoNote, null),
-                    row(
-                      'deepseek',
-                      l10n.tavernAuxiliaryDeepSeek,
-                      l10n.tavernChannelDeepSeekNote,
-                      tavernAuxiliaryDeepSeek,
-                    ),
-                    for (final c in settings.channels) row(c.id, c.name, '${c.host} · ${c.model}', c.id),
+                    if (ref.watch(settingsProvider.select((s) => s.hasApiKey)))
+                      row(
+                        'deepseek',
+                        l10n.tavernAuxiliaryDeepSeek,
+                        l10n.tavernChannelDeepSeekNote,
+                        tavernAuxiliaryDeepSeek,
+                      ),
+                    for (final c in settings.channels)
+                      row(
+                        c.id,
+                        c.name,
+                        isAgentBoxCompatUrl(c.baseUrl) ? '容器 Agent · ${c.model}' : '${c.host} · ${c.model}',
+                        c.id,
+                      ),
                   ],
                 ),
               ),

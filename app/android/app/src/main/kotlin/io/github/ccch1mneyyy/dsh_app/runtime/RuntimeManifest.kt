@@ -17,7 +17,7 @@ data class RuntimeArchive(
 data class RuntimeManifest(
     val runtimeVersion: String,
     val abi: String,
-    /** Legacy rootfs, or base followed by engine. Upgrades only need the final archive. */
+    /** Legacy rootfs, or base followed by engine/host. Upgrades only need the final archive. */
     val archives: List<RuntimeArchive>,
     val dshVersion: String,
     val nodeVersion: String,
@@ -25,7 +25,12 @@ data class RuntimeManifest(
     val launchArgv: List<String>,
     val launchEnv: Map<String, String>,
     val raw: JSONObject,
+    val schema: Int = 1,
+    val distro: String = "ubuntu",
+    val slimEnginePaths: List<String> = emptyList(),
 ) {
+    val isSlimSchema: Boolean get() = schema == 3
+
     fun archivesForInstall(hasRootfs: Boolean): List<RuntimeArchive> =
         if (hasRootfs) archives.takeLast(1) else archives
 
@@ -64,6 +69,28 @@ data class RuntimeManifest(
                 } catch (_: Exception) {
                     throw RuntimeUpgradeBlocked("manifest")
                 }
+                3 -> try {
+                    val layers = json.getJSONObject("layers")
+                    buildList {
+                        layers.optJSONObject("base")?.let { layer ->
+                            add(RuntimeArchive(
+                                layer.getString("asset"),
+                                layer.optLong("bytes", -1L),
+                                layer.optString("sha256").ifEmpty { null },
+                                layer.optLong("uncompressedBytes", -1L),
+                            ))
+                        }
+                        val engine = layers.getJSONObject("engine")
+                        add(RuntimeArchive(
+                            engine.getString("asset"),
+                            engine.optLong("bytes", -1L),
+                            engine.optString("sha256").ifEmpty { null },
+                            engine.optLong("uncompressedBytes", -1L),
+                        ))
+                    }
+                } catch (_: Exception) {
+                    throw RuntimeUpgradeBlocked("manifest")
+                }
                 else -> throw RuntimeUpgradeBlocked("manifest")
             }
             val launch = json.optJSONObject("launch") ?: JSONObject()
@@ -71,6 +98,8 @@ data class RuntimeManifest(
             val argv = if (argvJson != null) List(argvJson.length()) { argvJson.getString(it) } else emptyList()
             val envJson = launch.optJSONObject("env") ?: JSONObject()
             val env = envJson.keys().asSequence().associateWith { envJson.getString(it) }
+            val slimPathsJson = json.optJSONObject("upgrade")?.optJSONArray("enginePaths")
+            val slimPaths = if (slimPathsJson != null) List(slimPathsJson.length()) { slimPathsJson.getString(it) } else emptyList()
             return RuntimeManifest(
                 runtimeVersion = json.getString("runtimeVersion"),
                 abi = json.optString("abi"),
@@ -80,6 +109,9 @@ data class RuntimeManifest(
                 launchArgv = argv,
                 launchEnv = env,
                 raw = json,
+                schema = schema,
+                distro = json.optString("distro", "ubuntu"),
+                slimEnginePaths = slimPaths,
             )
         }
     }

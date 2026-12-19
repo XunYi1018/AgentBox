@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../../plugins/native/native_state.dart';
 import '../../runtime/runtime_state.dart';
 import '../../share_code/guest_fs.dart';
+import '../../state/agent_backend_state.dart';
 import '../../state/android_features.dart';
 import '../../state/hosts_state.dart';
 import '../../state/market_stats.dart';
@@ -19,6 +20,7 @@ import '../common/app_dialog.dart';
 import '../common/ask_ai.dart';
 import '../common/brief_notice.dart';
 import '../common/segmented_pill.dart';
+import '../ecosystem/agent_plugins_page.dart';
 import '../features/feature_kit.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
@@ -197,6 +199,10 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // 非原版 dsh web 主机（AgentBox 精简容器 / 纯 agent-host）：使用多 Agent 兼容插件/扩展页（DSH / MiniMax Code / Pi）
+    if (!ref.watch(activeHostHasNativeDshProvider)) {
+      return const AgentPluginsPage();
+    }
     final l10n = context.l10n;
     final host = ref.watch(pluginHostProvider);
     // Engine plugins changed (contributions say so): the list follows.

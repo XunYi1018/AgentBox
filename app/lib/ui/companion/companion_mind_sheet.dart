@@ -1,5 +1,7 @@
-// 她的模型 in light mode: DeepSeek's two, the models of the providers already
-// set up on this phone, and 别的模型, any service by its address and key.
+// 她的模型（伙伴小屋多模型选择器）：
+// 全面支持容器内已登录 Agent（Antigravity / MiniMax Code / DSH / Pi / Claude / Codex）、
+// 复用酒馆已配置渠道、以及任意 OpenAI / Anthropic / Gemini / MiniMax / Ollama 等自定义模型，
+// 不再局限于 DeepSeek。
 
 import 'dart:async';
 
@@ -10,12 +12,14 @@ import '../../companion/companion_light.dart';
 import '../../companion/companion_state.dart' show companionLightClientProvider;
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/agentbox_compat.dart';
 import '../../state/android_features.dart';
-import '../../state/companion_agent_state.dart' show companionProviderMindsProvider;
+import '../../state/companion_agent_state.dart' show companionEffectiveMindProvider, companionProviderMindsProvider;
 import '../../state/providers_state.dart'
     show baseUrlError, modelIdError, normalizeBaseUrl, normalizeProviderKey, protocolLabel, providerKeyError;
 import '../../state/settings_state.dart';
-import '../../tavern/tavern_channels.dart' show TavernModelsException, fetchTavernModels;
+import '../../tavern/tavern_channels.dart' show TavernChannel, TavernModelsException, fetchTavernModels, tavernChannelKeysProvider;
+import '../../tavern/tavern_settings.dart' show tavernSettingsProvider;
 import '../common/app_sheet.dart';
 import '../common/capsule_chip.dart';
 import '../common/discard_guard.dart';
@@ -37,7 +41,10 @@ String companionMindLabel(L10n l10n, CompanionMind mind) => switch (mind) {
 /// What a failed round means to the person, in her words; null when there is
 /// nothing they can do but say it again. [mind]: what she was thinking with.
 String? companionLightFailureText(L10n l10n, CompanionLightFailure failure, CompanionMind mind) => switch (failure) {
-  CompanionLightFailure.noKey => l10n.companionLightNoKey,
+  CompanionLightFailure.noKey =>
+    mind.isAgentBox
+        ? '容器尚未启动或连接就绪，请先启动容器，或在「她的模型」中选择自定义 API 模型。'
+        : '尚未配置可用模型，请点右上角菜单进入「她的模型」，一键选择容器 Agent 或添加任意模型。',
   CompanionLightFailure.badKey => l10n.companionLightBadKey,
   CompanionLightFailure.noModel => l10n.companionLightNoModel,
   CompanionLightFailure.noCredit => l10n.companionLightNoCredit,
@@ -62,14 +69,25 @@ class _MindSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final settings = ref.watch(settingsProvider);
-    final now = settings.companionMind, typed = settings.companionTyped;
+    final now = ref.watch(companionEffectiveMindProvider);
+    final typed = settings.companionTyped;
+    final installedAgents = ref.watch(agentBoxInstalledBackendsProvider);
+    final tavernChannels = [
+      for (final c in ref.watch(tavernSettingsProvider.select((s) => s.channels)))
+        if (!isAgentBoxCompatUrl(c.baseUrl)) c,
+    ];
     bool isNow(CompanionMind mind) => (mind.provider, mind.model, mind.keyRef) == (now.provider, now.model, now.keyRef);
     final offered = ref.watch(companionProviderMindsProvider).value ?? const <CompanionMind>[];
     final providers = <String, List<CompanionMind>>{};
     for (final mind in [
       ...offered,
-      // The engine's list goes with the engine; the one she uses stays.
-      if (settings.companionPicked case final picked? when picked != typed && !offered.any(isNow)) picked,
+      if (settings.companionPicked case final picked?
+          when picked != typed &&
+              !picked.isAgentBox &&
+              !picked.deepSeek &&
+              !offered.any(isNow) &&
+              !tavernChannels.any((c) => c.model == picked.model && c.baseUrl == picked.baseUrl))
+        picked,
     ]) {
       (providers[mind.provider] ??= []).add(mind);
     }
@@ -87,6 +105,22 @@ class _MindSheet extends ConsumerWidget {
             unawaited(pick(ref.read(settingsProvider.notifier)));
           },
         );
+
+    Future<void> pickTavernChannel(TavernChannel c) async {
+      final key = (await ref.read(tavernChannelKeysProvider).read(c.id))?.trim() ?? '';
+      final mind = CompanionMind(
+        provider: c.host,
+        service: c.name,
+        label: '${c.name} · ${c.model}',
+        api: ProviderApi.openaiCompletions,
+        baseUrl: normalizeBaseUrl(c.baseUrl, ProviderApi.openaiCompletions),
+        model: c.model,
+        headers: c.headers,
+        apiKey: key,
+      );
+      await ref.read(settingsProvider.notifier).setCompanionMind(mind);
+    }
+
     const margin = EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12);
     return SafeArea(
       top: false,
@@ -100,20 +134,57 @@ class _MindSheet extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SheetGroup(
-                    margin: margin,
-                    children: [
-                      for (final (model, hint) in [
-                        (companionLightModels.first, l10n.companionModelFlashHint),
-                        (companionLightModels.last, l10n.companionModelProHint),
-                      ])
-                        row(
-                          CompanionMind.deepseek(model: model),
-                          subtitle: hint,
-                          pick: (settings) => settings.setCompanionLightModel(model),
-                        ),
-                    ],
-                  ),
+                  if (installedAgents.isNotEmpty)
+                    SheetGroup(
+                      title: '容器内 Agent（免 API Key）',
+                      margin: margin,
+                      children: [
+                        for (final agent in installedAgents)
+                          row(
+                            CompanionMind(
+                              provider: 'agentbox',
+                              service: '容器 Agent',
+                              label: '${agent.label}（容器 Agent）',
+                              api: ProviderApi.openaiCompletions,
+                              baseUrl: agentBoxCompatScheme,
+                              model: agentBoxCompatModelId(agent.id),
+                            ),
+                            subtitle: agent.signInMissing ? '需先在 Agent 管理中登录' : '容器直连 · 免 API Key',
+                            pick: (s) => s.setCompanionMind(
+                              CompanionMind(
+                                provider: 'agentbox',
+                                service: '容器 Agent',
+                                label: '${agent.label}（容器 Agent）',
+                                api: ProviderApi.openaiCompletions,
+                                baseUrl: agentBoxCompatScheme,
+                                model: agentBoxCompatModelId(agent.id),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  if (tavernChannels.isNotEmpty)
+                    SheetGroup(
+                      title: '复用酒馆已配置模型',
+                      margin: margin,
+                      children: [
+                        for (final c in tavernChannels)
+                          SettingsTile(
+                            key: ValueKey('companion-mind-tavern-${c.id}'),
+                            tinted: false,
+                            title: c.name,
+                            subtitle: '${c.host} · ${c.model}',
+                            chevron: false,
+                            trailing: (now.model == c.model && now.provider == c.host)
+                                ? const Icon(AppIcons.selected, size: 20)
+                                : null,
+                            onTap: () {
+                              Navigator.of(context).pop();
+                              unawaited(pickTavernChannel(c));
+                            },
+                          ),
+                      ],
+                    ),
                   for (final minds in providers.values)
                     SheetGroup(
                       title: minds.first.service,
@@ -123,6 +194,7 @@ class _MindSheet extends ConsumerWidget {
                       ],
                     ),
                   SheetGroup(
+                    title: '自定义模型（Gemini / MiniMax / OpenAI / Claude / Ollama 等）',
                     margin: margin,
                     children: [
                       if (typed != null)
@@ -131,7 +203,7 @@ class _MindSheet extends ConsumerWidget {
                         key: const ValueKey('companion-mind-other'),
                         tinted: false,
                         title: l10n.companionMindOther,
-                        subtitle: l10n.companionMindOtherHint,
+                        subtitle: '支持 OpenAI 与 Anthropic 协议，内置主流服务商一键预设',
                         onTap: () {
                           Navigator.of(context).pop();
                           onOther();
@@ -139,6 +211,22 @@ class _MindSheet extends ConsumerWidget {
                       ),
                     ],
                   ),
+                  if (settings.hasApiKey || now.deepSeek)
+                    SheetGroup(
+                      title: 'DeepSeek 官方（可选）',
+                      margin: margin,
+                      children: [
+                        for (final (model, hint) in [
+                          (companionLightModels.first, l10n.companionModelFlashHint),
+                          (companionLightModels.last, l10n.companionModelProHint),
+                        ])
+                          row(
+                            CompanionMind.deepseek(model: model),
+                            subtitle: hint,
+                            pick: (settings) => settings.setCompanionLightModel(model),
+                          ),
+                      ],
+                    ),
                 ],
               ),
             ),
@@ -153,7 +241,7 @@ Future<void> _showOtherMindSheet(BuildContext context) =>
     showAppSheet<void>(context, isScrollControlled: true, builder: (_) => const CompanionOtherMindSheet());
 
 /// 别的模型: the service's format, address, key and model, filled in with the
-/// last one typed here.
+/// last one typed here, plus one-tap presets for major non-DeepSeek providers.
 class CompanionOtherMindSheet extends ConsumerStatefulWidget {
   const CompanionOtherMindSheet({super.key});
 
@@ -198,6 +286,17 @@ class _CompanionOtherMindSheetState extends ConsumerState<CompanionOtherMindShee
       );
 
   void _edited() => setState(() => _urlError = _keyError = _modelError = _listNote = _tried = null);
+
+  void _applyPreset(AgentBoxProviderPreset preset) {
+    Feel.tick();
+    setState(() {
+      _api = preset.api;
+      _url.text = preset.baseUrl;
+      _model.text = preset.model;
+      _readsImages = preset.readsImages;
+      _urlError = _keyError = _modelError = _listNote = _tried = null;
+    });
+  }
 
   /// The service as typed; null with what is wrong said under its field.
   CompanionMind? _typed({bool needsModel = true}) {
@@ -342,97 +441,125 @@ class _CompanionOtherMindSheetState extends ConsumerState<CompanionOtherMindShee
               SheetTitleBar(l10n.companionMindOther),
               Flexible(
                 child: SingleChildScrollView(
-                  child: SheetGroup(
-                    margin: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      FormFieldGroup(
-                        children: [
-                          FormFieldBlock(
-                            label: l10n.engineProviderCompatibleProtocol,
-                            child: Wrap(
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('常用服务商一键填入', style: theme.textTheme.labelMedium),
+                            const SizedBox(height: 8),
+                            Wrap(
                               spacing: 8,
-                              runSpacing: 8,
+                              runSpacing: 6,
                               children: [
-                                for (final api in [ProviderApi.openaiCompletions, ProviderApi.anthropicMessages])
-                                  CapsuleChoiceChip(
-                                    label: protocolLabel(api),
-                                    selected: _api == api,
-                                    onSelected: () {
-                                      _api = api;
-                                      _edited();
-                                    },
+                                for (final preset in agentBoxProviderPresets)
+                                  ActionChip(
+                                    key: ValueKey('companion-preset-${preset.id}'),
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(preset.name),
+                                    onPressed: () => _applyPreset(preset),
                                   ),
                               ],
                             ),
-                          ),
-                          FormFieldBlock(
-                            label: 'Base URL',
-                            error: _urlError,
-                            child: TextField(
-                              key: const ValueKey('companion-mind-url'),
-                              controller: _url,
-                              style: mono,
-                              autocorrect: false,
-                              keyboardType: TextInputType.url,
-                              textInputAction: TextInputAction.next,
-                              onChanged: (_) => _edited(),
-                              decoration: field(
-                                _anthropic ? 'https://api.example.com' : 'https://api.example.com/v1',
-                                _urlError,
-                              ),
-                            ),
-                          ),
-                          FormFieldBlock(
-                            label: 'API Key',
-                            error: _keyError,
-                            helper: l10n.tavernChannelKeyOptional,
-                            trailing: FormSmallButton(label: l10n.commonPaste, onPressed: () => unawaited(_paste())),
-                            child: TextField(
-                              key: const ValueKey('companion-mind-key'),
-                              controller: _key,
-                              autocorrect: false,
-                              enableIMEPersonalizedLearning: false,
-                              textInputAction: TextInputAction.next,
-                              onChanged: (_) => _edited(),
-                              decoration: field(
-                                'sk-…',
-                                _keyError,
-                                suffix: IconButton(
-                                  tooltip: _key.masked ? l10n.engineFieldShow : l10n.commonHide,
-                                  icon: Icon(_key.masked ? AppIcons.showSecret : AppIcons.hideSecret, size: 20),
-                                  onPressed: () => setState(() => _key.masked = !_key.masked),
+                          ],
+                        ),
+                      ),
+                      SheetGroup(
+                        margin: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
+                        children: [
+                          FormFieldGroup(
+                            children: [
+                              FormFieldBlock(
+                                label: l10n.engineProviderCompatibleProtocol,
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    for (final api in [ProviderApi.openaiCompletions, ProviderApi.anthropicMessages])
+                                      CapsuleChoiceChip(
+                                        label: protocolLabel(api),
+                                        selected: _api == api,
+                                        onSelected: () {
+                                          _api = api;
+                                          _edited();
+                                        },
+                                      ),
+                                  ],
                                 ),
                               ),
-                            ),
+                              FormFieldBlock(
+                                label: 'Base URL',
+                                error: _urlError,
+                                child: TextField(
+                                  key: const ValueKey('companion-mind-url'),
+                                  controller: _url,
+                                  style: mono,
+                                  autocorrect: false,
+                                  keyboardType: TextInputType.url,
+                                  textInputAction: TextInputAction.next,
+                                  onChanged: (_) => _edited(),
+                                  decoration: field(
+                                    _anthropic ? 'https://api.example.com' : 'https://api.example.com/v1',
+                                    _urlError,
+                                  ),
+                                ),
+                              ),
+                              FormFieldBlock(
+                                label: 'API Key',
+                                error: _keyError,
+                                helper: l10n.tavernChannelKeyOptional,
+                                trailing: FormSmallButton(label: l10n.commonPaste, onPressed: () => unawaited(_paste())),
+                                child: TextField(
+                                  key: const ValueKey('companion-mind-key'),
+                                  controller: _key,
+                                  autocorrect: false,
+                                  enableIMEPersonalizedLearning: false,
+                                  textInputAction: TextInputAction.next,
+                                  onChanged: (_) => _edited(),
+                                  decoration: field(
+                                    'sk-…',
+                                    _keyError,
+                                    suffix: IconButton(
+                                      tooltip: _key.masked ? l10n.engineFieldShow : l10n.commonHide,
+                                      icon: Icon(_key.masked ? AppIcons.showSecret : AppIcons.hideSecret, size: 20),
+                                      onPressed: () => setState(() => _key.masked = !_key.masked),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              FormFieldBlock(
+                                label: l10n.tavernSettingsModel,
+                                error: _modelError,
+                                helper: _listNote,
+                                trailing: FormSmallButton(
+                                  key: const ValueKey('companion-mind-list'),
+                                  label: _listing ? l10n.tavernChannelFetching : l10n.tavernChannelFetchModels,
+                                  onPressed: _busy ? null : () => unawaited(_list()),
+                                ),
+                                child: TextField(
+                                  key: const ValueKey('companion-mind-model'),
+                                  controller: _model,
+                                  style: mono,
+                                  autocorrect: false,
+                                  onChanged: (_) => _edited(),
+                                  decoration: field(l10n.tavernChannelModelHint, _modelError),
+                                ),
+                              ),
+                            ],
                           ),
-                          FormFieldBlock(
-                            label: l10n.tavernSettingsModel,
-                            error: _modelError,
-                            helper: _listNote,
-                            trailing: FormSmallButton(
-                              key: const ValueKey('companion-mind-list'),
-                              label: _listing ? l10n.tavernChannelFetching : l10n.tavernChannelFetchModels,
-                              onPressed: _busy ? null : () => unawaited(_list()),
+                          if (ref.watch(androidSystemFeaturesProvider))
+                            SettingsSwitchTile(
+                              key: const ValueKey('companion-mind-images'),
+                              title: l10n.companionMindImages,
+                              subtitle: l10n.companionMindImagesHint,
+                              value: _readsImages,
+                              onChanged: (on) => setState(() => _readsImages = on),
                             ),
-                            child: TextField(
-                              key: const ValueKey('companion-mind-model'),
-                              controller: _model,
-                              style: mono,
-                              autocorrect: false,
-                              onChanged: (_) => _edited(),
-                              decoration: field(l10n.tavernChannelModelHint, _modelError),
-                            ),
-                          ),
                         ],
                       ),
-                      if (ref.watch(androidSystemFeaturesProvider))
-                        SettingsSwitchTile(
-                          key: const ValueKey('companion-mind-images'),
-                          title: l10n.companionMindImages,
-                          subtitle: l10n.companionMindImagesHint,
-                          value: _readsImages,
-                          onChanged: (on) => setState(() => _readsImages = on),
-                        ),
                     ],
                   ),
                 ),

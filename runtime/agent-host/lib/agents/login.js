@@ -16,6 +16,7 @@ import { bundledClaude } from './claude-sdk.js';
 import { injectNodeDir, pathKeyOf, splitPathEnv } from './cli-env.js';
 import { AgentError } from './errors.js';
 import { cleanAgentDiagnostic } from './diagnostics.js';
+import { detectOAuth } from './oauth-detect.js';
 
 const DEVICE_URL = 'https://auth.openai.com/codex/device';
 const LOGIN_TIMEOUT_MS = 15 * 60_000; // how long Codex 0.177.4's device code lives
@@ -25,8 +26,9 @@ const GROUPED = process.platform !== 'win32';
 const CODEX = { backend: 'codex', method: 'device-code', command: 'codex login --device-auth', login: true };
 const CLAUDE = { backend: 'claude', method: 'paste-code', command: 'claude auth login', login: true };
 const AGY = { backend: 'acp:agy', method: 'paste-code', command: 'agy acp --login', login: true };
+const MCODE = { backend: 'acp:mcode', method: 'device-code', command: 'mcode login --no-browser --region cn', login: true };
 const PI = { backend: 'acp:pi', method: 'providers', command: 'pi auth login', login: true };
-const VIEWS = { codex: CODEX, claude: CLAUDE, 'acp:agy': AGY, 'acp:pi': PI };
+const VIEWS = { codex: CODEX, claude: CLAUDE, 'acp:agy': AGY, 'acp:mcode': MCODE, 'acp:pi': PI };
 const PI_HELPER = fileURLToPath(new URL('./pi-auth.js', import.meta.url));
 // Compatible endpoints api-keys.js keeps in pi's models.json; listed there, not here.
 const PI_OWNED = 'dsh-go-';
@@ -176,6 +178,7 @@ function hostCommand(name, label, shimEntry, { overridePath, env, locateExecutab
 function commandOf(backend, bundledClaude, options = {}) {
   if (backend === 'codex') return hostCommand('codex', 'Codex', ['node_modules', '@openai', 'codex', 'bin', 'codex.js'], options);
   if (backend === 'acp:agy') return hostCommand('agy', 'agy', undefined, options);
+  if (backend === 'acp:mcode') return hostCommand('mcode', 'MiniMax Code', ['node_modules', '@minimax-ai', 'code', 'cli.js'], options);
   if (backend === 'acp:pi') {
     const piShim = ['node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js'];
     if (options.overridePath) {
@@ -205,17 +208,66 @@ function commandOf(backend, bundledClaude, options = {}) {
 
 /** Whether an agent other than DSH is on this host, from what is on disk. */
 export function anyAgentInstalled(dataRoot, options = {}) {
-  return ['codex', 'acp:agy', 'claude'].some(backend => {
+  return ['codex', 'acp:agy', 'acp:mcode', 'claude'].some(backend => {
     try { return Boolean(commandOf(backend, () => bundledClaude(dataRoot), options)); } catch { return false; }
+  });
+}
+
+/** 探测 agy ACP（consumerOAuth / CCPA）真实登录态：initialize + session/list，-32000 表示未登录。 */
+function checkAgyAcpStatus([file, ...args], signal, job, env) {
+  const spawnEnv = injectNodeDir(env);
+  return new Promise(resolve => {
+    const child = spawn(file, [...args, 'acp'], { detached: GROUPED, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: spawnEnv });
+    const stopping = stopOnAbort(child, signal, 8_000);
+    if (job) { job.child = child; job.stop = stopping.stop; }
+    let settled = false;
+    let buf = '';
+    const finish = auth => {
+      if (settled) return;
+      settled = true;
+      stopping.stop();
+      if (job) { delete job.child; delete job.stop; }
+      resolve(auth);
+    };
+    child.stdin.on('error', () => {});
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      buf = (buf + chunk).slice(-MAX_OUTPUT);
+      const lines = buf.split('\n');
+      buf = lines.pop() ?? '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) continue;
+        try {
+          const msg = JSON.parse(trimmed);
+          if (msg.id === 2) {
+            if (msg.error?.code === -32000) finish('missing');
+            else if (msg.result !== undefined) finish('ok');
+            else finish('unknown');
+          }
+        } catch { /* ignore non-JSON lines */ }
+      }
+    });
+    child.on('error', () => finish('unknown'));
+    child.once('close', () => finish('unknown'));
+    child.stdin.write(
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"agentbox-probe","version":"1"}}}\n'
+      + '{"jsonrpc":"2.0","id":2,"method":"session/list","params":{}}\n',
+    );
   });
 }
 
 /** Runs a sign-in check; `job` holds its process so a cancel can stop it. */
 async function checkStatus(backend, [file, ...args], signal, job, env) {
   const effectiveEnv = env ?? process.env;
+  if (backend === 'acp:mcode') {
+    return detectOAuth('acp:mcode', { env: effectiveEnv }).status;
+  }
+  if (backend === 'acp:agy') {
+    return checkAgyAcpStatus([file, ...args], signal, job, effectiveEnv);
+  }
   // `login status` leaves out keys in the environment, which Codex uses too.
   if (backend === 'codex' && ['OPENAI_API_KEY', 'CODEX_API_KEY'].some(name => effectiveEnv[name]?.trim())) return 'ok';
-  const argv = backend === 'codex' ? ['login', 'status'] : backend === 'claude' ? ['auth', 'status'] : ['login', '--status'];
+  const argv = backend === 'codex' ? ['login', 'status'] : ['auth', 'status'];
   const spawnEnv = injectNodeDir(effectiveEnv);
   return new Promise(resolve => {
     const child = spawn(file, [...args, ...argv], { detached: GROUPED, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: spawnEnv });
@@ -264,10 +316,29 @@ const linkChallenge = hosts => output => {
   return url.startsWith('https://') && URL.canParse(url) && hosts.includes(new URL(url).hostname) ? { url, input: 'code' } : null;
 };
 
+const MCODE_HOSTS = new Set(['account.minimax.cn', 'account.minimax.io']);
+
+/** MiniMax Code 设备码登录输出解析：Open: https://account.minimax.(cn|io)/... + Code: XXXX-XXXX。 */
+function mcodeDeviceChallenge(output) {
+  const text = stripVTControlCharacters(output);
+  const url = /^Open:\s+(https?:\/\/\S+)[ \t]*\r?$/m.exec(text)?.[1];
+  const code = /^Code:\s+([A-Za-z0-9-]{4,64})[ \t]*\r?$/m.exec(text)?.[1];
+  if (url === undefined || code === undefined) return undefined;
+  return url.startsWith('https://') && URL.canParse(url) && MCODE_HOSTS.has(new URL(url).hostname)
+    ? { url, code }
+    : null;
+}
+
 const FLOWS = {
-  codex: { args: ['login', '--device-auth'], stdin: 'ignore', challenge: deviceChallenge },
-  claude: { args: ['auth', 'login'], stdin: 'pipe', challenge: linkChallenge(SIGN_IN_HOSTS.claude) },
-  'acp:agy': { args: ['login', '--no-browser'], stdin: 'pipe', challenge: linkChallenge(SIGN_IN_HOSTS['acp:agy']) },
+  codex: { args: () => ['login', '--device-auth'], stdin: 'ignore', challenge: deviceChallenge },
+  claude: { args: () => ['auth', 'login'], stdin: 'pipe', challenge: linkChallenge(SIGN_IN_HOSTS.claude) },
+  // agy ACP 模式必须走 `agy acp --login`（consumerOAuth / CCPA），否则 `agy login --no-browser` 仅写入 flexible-api 凭据导致 ACP 仍报 auth_required。
+  'acp:agy': { args: () => ['acp', '--login'], stdin: 'pipe', challenge: linkChallenge(SIGN_IN_HOSTS['acp:agy']) },
+  'acp:mcode': {
+    args: job => ['login', '--no-browser', '--region', job.provider === 'global' ? 'global' : 'cn'],
+    stdin: 'ignore',
+    challenge: mcodeDeviceChallenge,
+  },
 };
 
 /** What the CLI reads back: the code (for agy also the whole callback URL), one printable line. */
@@ -401,7 +472,7 @@ export class AgentLogin {
     }
     const command = commandOf(backend, this.#bundledClaude, options);
     if (unfinished(current)) throw new AgentError('auth-busy', `${backend} is already signing in`);
-    const job = { id: randomUUID(), backend, state: 'starting', env: options.env };
+    const job = { id: randomUUID(), backend, provider, state: 'starting', env: options.env };
     this.#jobs.set(backend, job);
     if (FLOWS[backend].stdin === 'pipe') {
       // The link is printed at once: answer with it rather than have the App poll for it.
@@ -409,7 +480,7 @@ export class AgentLogin {
       await Promise.race([job.prompted, job.done]);
       return view(job);
     }
-    // A device login drops Codex's current sign-in first.
+    // A device login drops Codex / MiniMax Code's current sign-in first.
     job.checking = checkStatus(backend, command, this.#stop.signal, job, options.env);
     const auth = await job.checking;
     if (this.#stop.signal.aborted) throw new AgentError('disposed', 'agent login is closed');
@@ -417,7 +488,7 @@ export class AgentLogin {
     if (auth === 'ok') {
       if (!force) {
         this.#jobs.delete(backend);
-        throw new AgentError('auth-already-signed-in', 'Codex is already signed in on this host');
+        throw new AgentError('auth-already-signed-in', `${backend} is already signed in on this host`);
       }
       job.checking = this.#logout(job, command);
       const result = await job.checking;
@@ -431,6 +502,10 @@ export class AgentLogin {
       }
     }
     this.#start(job, command);
+    if (backend === 'acp:mcode') {
+      // mcode 设备码约 0.5-1s 即输出 Open/Code，直接等首帧返回免去首轮 2s 轮询延迟。
+      await Promise.race([job.prompted, job.done, new Promise(r => setTimeout(r, 8_000))]);
+    }
     return view(job);
   }
 
@@ -453,7 +528,10 @@ export class AgentLogin {
   }
 
   #logout(job, [file, ...args]) {
-    const child = spawn(file, [...args, 'logout'], { detached: GROUPED, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: injectNodeDir(job.env ?? process.env) });
+    const logoutArgs = job.backend === 'acp:mcode'
+      ? ['logout', '--region', job.provider === 'global' ? 'global' : 'cn']
+      : ['logout'];
+    const child = spawn(file, [...args, ...logoutArgs], { detached: GROUPED, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: injectNodeDir(job.env ?? process.env) });
     job.child = child;
     const stopping = stopOnAbort(child, this.#stop.signal, 10_000);
     job.stop = stopping.stop;
@@ -473,7 +551,8 @@ export class AgentLogin {
 
   #start(job, [file, ...args]) {
     const flow = FLOWS[job.backend];
-    const child = spawn(file, [...args, ...flow.args], { detached: GROUPED, stdio: [flow.stdin, 'pipe', 'pipe'], windowsHide: true, env: injectNodeDir(job.env ?? process.env) });
+    const flowArgs = typeof flow.args === 'function' ? flow.args(job) : flow.args;
+    const child = spawn(file, [...args, ...flowArgs], { detached: GROUPED, stdio: [flow.stdin, 'pipe', 'pipe'], windowsHide: true, env: injectNodeDir(job.env ?? process.env) });
     job.child = child;
     const stopping = stopOnAbort(child, this.#stop.signal, LOGIN_TIMEOUT_MS);
     job.stop = stopping.stop;

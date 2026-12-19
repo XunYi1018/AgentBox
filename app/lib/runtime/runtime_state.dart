@@ -222,6 +222,36 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
 
   Future<void> stop() => _bridge.stop();
 
+  Future<({bool available, String detail})> probeRoot() async {
+    final result = await _bridge.probeRoot();
+    if (ref.mounted) await _refresh();
+    return result;
+  }
+
+  Future<void> setRootMode(bool enabled) async {
+    await _bridge.setRootMode(enabled);
+    if (ref.mounted) await _refresh();
+  }
+
+  Future<void> setHostBridge(bool enabled) async {
+    await _bridge.setHostBridge(enabled);
+    if (ref.mounted) await _refresh();
+  }
+
+  Future<void> setHostExecUid(int uid) async {
+    await _bridge.setHostExecUid(uid);
+    if (ref.mounted) await _refresh();
+  }
+
+  Future<({String path, int bytes})> exportContainer({String? destPath}) =>
+      _bridge.exportContainer(destPath: destPath);
+
+  Future<({bool ok, String? distro, String? nodeVersion})> importRootfs(String srcPath) async {
+    final result = await _bridge.importRootfs(srcPath);
+    if (ref.mounted) await _refresh();
+    return result;
+  }
+
   Future<void> reset() => resetKeeping(const ResetKeep());
 
   /// Deletes without automatically reinstalling; [keep] returns on an explicit install.

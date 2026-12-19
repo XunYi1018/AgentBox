@@ -22,14 +22,14 @@ enum ApkFlavor {
   };
 }
 
-/// File name of the APK for [version] and [flavor]: `dsh-go-1.2.0-arm64.apk`.
+/// File name of the APK for [version] and [flavor]: `agentbox-2.1.8-arm64.apk`.
 /// No build number: GitHub rewrites `+` in asset names.
-String apkAssetName(AppVersion version, ApkFlavor flavor) => 'dsh-go-${version.name}-${flavor.name}.apk';
+String apkAssetName(AppVersion version, ApkFlavor flavor) => 'agentbox-${version.name}-${flavor.name}.apk';
 
 /// Asset key in `update.json` for the Windows x64 desktop build.
 const desktopAssetKey = 'windows-x64';
 
-final _apkAssetPattern = RegExp(r'^dsh-go-(.+)-(arm64|x64)\.apk$');
+final _apkAssetPattern = RegExp(r'^(?:agentbox|dsh-go)-(.+)-(arm64|x64)\.apk$');
 final _desktopSetupPattern = RegExp(r'^dsh-go-windows-x64-(.+)-setup\.exe$');
 final _desktopZipPattern = RegExp(r'^dsh-go-windows-x64-(.+)\.zip$');
 

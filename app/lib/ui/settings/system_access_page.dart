@@ -13,6 +13,7 @@ import '../access/access_text.dart';
 import '../access/access_widgets.dart';
 import '../access/system_access_route.dart';
 import '../shell/page_frame.dart';
+import 'privileged_grant_card.dart';
 import 'settings_widgets.dart';
 
 /// ```
@@ -70,6 +71,10 @@ class _SystemAccessPageState extends ConsumerState<SystemAccessPage> {
             : l10n.accessPageSubtitle,
       ),
       children: [
+        if (androidSystemFeaturesOn(os))
+          PrivilegedGrantCard(
+            onGranted: () => unawaited(ref.read(accessReadingsProvider.notifier).refresh()),
+          ),
         if (readings != null)
           for (final feature in accessFeaturesFor(os))
             if ([

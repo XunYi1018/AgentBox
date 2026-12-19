@@ -64,17 +64,18 @@ class SlimModeSection extends ConsumerWidget {
       footer: Text(l10n.slimFooter),
       children: [
         for (final feature in SlimFeature.values)
-          SettingsSwitchTile(
-            key: ValueKey('slim-${feature.name}'),
-            icon: feature.icon,
-            tinted: false,
-            title: feature.title(l10n),
-            subtitle: feature.detail(l10n),
-            value: slim.shows(feature),
-            onChanged: slim.loaded
-                ? (shown) => unawaited(ref.read(slimModeProvider.notifier).show(feature, shown))
-                : null,
-          ),
+          if (!SlimModeController.permanentlyHidden.contains(feature))
+            SettingsSwitchTile(
+              key: ValueKey('slim-${feature.name}'),
+              icon: feature.icon,
+              tinted: false,
+              title: feature.title(l10n),
+              subtitle: feature.detail(l10n),
+              value: slim.shows(feature),
+              onChanged: slim.loaded
+                  ? (shown) => unawaited(ref.read(slimModeProvider.notifier).show(feature, shown))
+                  : null,
+            ),
       ],
     );
   }

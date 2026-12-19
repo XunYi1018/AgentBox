@@ -170,14 +170,21 @@ export async function installPackages(packages, { directory, global = false, sig
   if (!manager) return { code: null, tail: [global ? 'npm was not found on this host.' : 'Neither npm nor pnpm was found on this host.'] };
   const progress = (stage, details = {}) => onProgress?.({ stage, manager: manager.name, ...details });
   progress('starting');
-  const options = { cwd: directory, signal, env };
+  // npm 11 默认启用 allow-scripts 门禁会拦截 better-sqlite3 / @minimax-ai/code 等 postinstall 脚本，
+  // 容器内显式放行（除非用户外部手动覆写该环境变量）。
+  const installEnv = {
+    npm_config_dangerously_allow_all_scripts: 'true',
+    ...env,
+  };
+  const options = { cwd: directory, signal, env: installEnv };
   const mirror = await canUseMirror(manager, packages, options);
-  const specs = packages.map(pkg => `${pkg.name}@${pkg.version}`);
+  const specs = packages.map(pkg => `${pkg.name}@${pkg.version || 'latest'}`);
+  const exact = packages.every(pkg => pkg.version && pkg.version !== 'latest' && !/^[~^<>]|next|beta|alpha|rc/i.test(pkg.version));
   const args = global
-    ? ['install', '--global', '--no-audit', '--no-fund', '--save-exact', '--include=optional', ...specs]
+    ? ['install', '--global', '--no-audit', '--no-fund', ...(exact ? ['--save-exact'] : []), '--include=optional', ...specs]
     : manager.name === 'npm'
-      ? ['install', '--prefix', directory, '--no-audit', '--no-fund', '--omit=dev', '--save-exact', ...specs]
-      : ['add', '--dir', directory, '--prod', '--save-exact', '--reporter=append-only', ...specs];
+      ? ['install', '--prefix', directory, '--no-audit', '--no-fund', '--omit=dev', ...(exact ? ['--save-exact'] : []), ...specs]
+      : ['add', '--dir', directory, '--prod', ...(exact ? ['--save-exact'] : []), '--reporter=append-only', ...specs];
   const run = extra => runManager(manager, [...args, ...extra], { ...options, onLine: text => progress('output', { text }) });
   let result = await run([]);
   if (result.code !== 0 && mirror && !signal?.aborted && !result.lifecycle && DOWNLOAD_ERRORS.has(result.failureCode)) {
@@ -185,4 +192,33 @@ export async function installPackages(packages, { directory, global = false, sig
     result = await run([`--registry=${MIRROR}`]);
   }
   return { ...result, manager };
+}
+
+/** 卸载全局 npm 包。 */
+export async function uninstallPackages(packageNames, { signal, onProgress, env = process.env } = {}) {
+  const manager = managerCommand('npm', { env });
+  if (!manager) return { code: null, tail: ['npm was not found on this host.'] };
+  const progress = (stage, details = {}) => onProgress?.({ stage, manager: manager.name, ...details });
+  progress('starting');
+  const args = ['uninstall', '--global', '--no-audit', '--no-fund', ...packageNames];
+  const result = await runManager(manager, args, { signal, env, onLine: text => progress('output', { text }) });
+  return { ...result, manager };
+}
+
+/** 快速查询 npm 包最新 dist-tag 版本（优先尊重当前 npm_config_registry，失败自动回退 npmmirror/npmjs）。 */
+export async function fetchNpmLatestVersion(packageName, { env = process.env, signal, tag = 'latest' } = {}) {
+  const configured = env.npm_config_registry || env.NPM_CONFIG_REGISTRY;
+  const registries = [...new Set([configured, MIRROR, NPMJS].filter(Boolean).map(u => u.replace(/\/+$/, '')))];
+  const encoded = packageName.startsWith('@') ? `@${encodeURIComponent(packageName.slice(1))}` : encodeURIComponent(packageName);
+  for (const reg of registries) {
+    try {
+      const timeout = AbortSignal.timeout(8_000);
+      const merged = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const res = await fetch(`${reg}/${encoded}/${encodeURIComponent(tag)}`, { signal: merged, headers: { accept: 'application/json' } });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (typeof data?.version === 'string' && data.version) return data.version;
+    } catch { /* 尝试下一个镜像源 */ }
+  }
+  return undefined;
 }

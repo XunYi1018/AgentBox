@@ -521,6 +521,37 @@ class AgentInstallResult {
   final List<String> tail;
 }
 
+/// 单个 Agent 的远端最新版本检查结果（`check-updates`）。
+class AgentUpdateInfo {
+  const AgentUpdateInfo({
+    required this.backend,
+    this.package,
+    this.installedVersion,
+    this.latestVersion,
+    this.updateAvailable = false,
+    this.error,
+  });
+
+  factory AgentUpdateInfo.fromJson(String backend, Object? json) {
+    final map = asMapOrEmpty(json);
+    return AgentUpdateInfo(
+      backend: asString(map['backend']) ?? backend,
+      package: _nonEmptyString(map['package']),
+      installedVersion: _nonEmptyString(map['installedVersion']) ?? _nonEmptyString(map['current']),
+      latestVersion: _nonEmptyString(map['latestVersion']) ?? _nonEmptyString(map['latest']),
+      updateAvailable: asBool(map['updateAvailable']) ?? false,
+      error: _nonEmptyString(map['error']),
+    );
+  }
+
+  final String backend;
+  final String? package;
+  final String? installedVersion;
+  final String? latestVersion;
+  final bool updateAvailable;
+  final String? error;
+}
+
 /// Subscribe before installing; [requestId] is the Host's echoed channel request id.
 class AgentInstallProgress {
   const AgentInstallProgress({required this.backend, required this.stage, this.requestId, this.manager, this.text, this.registry});

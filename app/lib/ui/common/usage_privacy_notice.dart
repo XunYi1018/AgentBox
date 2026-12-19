@@ -19,20 +19,15 @@ Future<void> showUsagePrivacyNotice(BuildContext context, {required String platf
           child: ListView(
             padding: const EdgeInsets.fromLTRB(kSheetGutter, 4, kSheetGutter, 24),
             children: [
-              for (final (title, body) in [
-                (l10n.shellUsageTermsTitle, l10n.shellUsageTermsBody),
-                (l10n.shellUsageDisclaimerTitle, l10n.shellUsageDisclaimerBody),
-                (l10n.shellUsagePrivacyTitle, l10n.shellUsagePrivacyBody),
+              for (final (title, body) in const [
+                ('开源许可与定位', 'AgentBox 是基于 dsh-Go（AGPL-3.0）深度改造的轻量多 Agent Linux 容器，不与 DeepSeek Harness 绑定；你安装和使用的各 Agent 与云端模型各自适用其服务条款。'),
+                ('风险提示与权限说明', '容器内 Agent 可执行命令、读写文件或（在开启 Root / 宿主机直通后）调用 Android 宿主命令。请在运行高风险操作前仔细核对，仅授予必要权限。'),
+                ('隐私与数据边界', 'AgentBox 已关闭上游遥测与匿名统计上报，不会向第三方回传你的本地容器、对话或配置；云端模型与远端 MCP 请求将按你配置的端点直连。'),
               ]) ...[
                 Text(title, style: theme.textTheme.titleMedium),
                 const SizedBox(height: 6),
                 Text(body, style: theme.textTheme.bodyMedium),
                 const SizedBox(height: 16),
-              ],
-              if (platform != 'ohos') Text(l10n.shellUsagePrivacyStats, style: theme.textTheme.bodyMedium),
-              if (platform == 'android') ...[
-                const SizedBox(height: 8),
-                Text(l10n.shellUsagePrivacyAndroid, style: theme.textTheme.bodyMedium),
               ],
             ],
           ),

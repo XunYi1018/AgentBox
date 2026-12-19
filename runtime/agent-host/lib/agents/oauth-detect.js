@@ -118,6 +118,22 @@ function detectQwen(home) {
   return { status: 'missing' };
 }
 
+function detectMcode(env, home) {
+  const base = expandTilde(env.MINIMAX_CONFIG_DIR?.trim(), home) || join(home, '.minimax');
+  for (const region of ['cn', 'en']) {
+    const state = readJsonQuiet(join(base, 'auth', 'prod', region, 'mcode-public', 'auth-state.json'));
+    if (state && (state.status === 'authenticated' || state.status === 'refreshing')) {
+      return { status: 'ok', detail: region === 'cn' ? 'oauth-cn' : 'oauth-global' };
+    }
+  }
+  if (env.MINIMAX_API_KEY?.trim()) return { status: 'ok', detail: 'api-key-env' };
+  const cfg = readTextQuiet(join(base, 'config.yaml'));
+  if (cfg && /^\s*api_?key\s*:\s*["']?[^\s"'#]{8,}/im.test(cfg)) {
+    return { status: 'ok', detail: 'config-api-key' };
+  }
+  return { status: 'missing' };
+}
+
 function detectOpenCode(env, home, platform) {
   const candidates = [
     join(expandTilde(env.XDG_DATA_HOME?.trim(), home) || join(home, '.local', 'share'), 'opencode', 'auth.json'),
@@ -151,6 +167,7 @@ export function detectOAuth(backendId, { env = process.env, home, platform = pro
     case 'acp:pi': return detectPi(env, resolvedHome, dataDir);
     case 'acp:gemini': return detectGemini(resolvedHome);
     case 'acp:qwen': return detectQwen(resolvedHome);
+    case 'acp:mcode': return detectMcode(env, resolvedHome);
     case 'acp:opencode': return detectOpenCode(env, resolvedHome, platform);
     default: return { status: 'unknown' };
   }

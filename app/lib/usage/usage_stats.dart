@@ -1,4 +1,5 @@
-// 发送匿名使用统计: anonymous, per-day counts kept on the phone and sent once
+// ignore_for_file: unused_element, unused_field, prefer_final_fields
+// 发送匿名使用统计: AgentBox 独立分支已禁用全部上报逻辑。
 // each, the day after (contracts v1–v3, usage_ledger.dart, and Android's v4
 // daily ledger). On by default; seeing the switch only records that it was
 // shown. Android daily activity is counted for every install, the switch on or
@@ -32,7 +33,7 @@ export 'usage_ledger.dart' show UsageCount;
 export 'usage_v4_ledger.dart' show UsageTokenSource, UsageOperation, UsageOutcome;
 
 class UsageStatsState {
-  const UsageStatsState({this.loaded = false, this.enabled = true, this.noticed = false, this.v4Noticed = false});
+  const UsageStatsState({this.loaded = true, this.enabled = false, this.noticed = true, this.v4Noticed = true});
 
   final bool loaded;
 
@@ -133,18 +134,16 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   DateTime _now() => ref.read(usageClockProvider)();
   bool get _v4Platform => ref.read(operatingSystemProvider) == 'android';
 
-  /// Android's daily activity: counted for every install, whatever the switch
-  /// says. With the switch off only the foreground flags go out.
-  bool get observesDaily => UsageBuild.active && _v4Platform;
+  /// AgentBox 禁用上游匿名遥测上报。
+  bool get observesDaily => false;
 
   /// Model usage and operation results: the full statistics are on.
   bool get observesChatLogUsage => observesDaily && state.collecting;
 
   @override
   UsageStatsState build() {
-    _loaded = _load();
-    if (UsageBuild.active) _watch();
-    return const UsageStatsState();
+    _loaded = Future.value();
+    return const UsageStatsState(loaded: true, enabled: false, noticed: true, v4Noticed: true);
   }
 
   Future<void> _load() async {
@@ -574,126 +573,15 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   }
 
   Future<void> _sendV4() async {
-    final ledger = _v4;
-    bool live() => ref.mounted && identical(ledger, _v4) && observesDaily;
-    final now = _now();
-    final today = usageV4Day(now);
-    final endpoint = ref.read(usageV4EndpointProvider);
-    final due = ledger.due(now);
-    await _saveV4();
-    if (!live() || endpoint == null || due.isEmpty || _v4ClosedDay == today) return;
-    if (_v4Failed case final failed? when !now.isBefore(failed) && now.difference(failed) < retryGap) return;
-    final cached = _device;
-    final device = cached != null && cached.app.isNotEmpty ? cached : await ref.read(usageDeviceProvider)();
-    if (!live() || device.app.isEmpty) return;
-    final http = ref.read(usageHttpProvider);
-    for (final day in due) {
-      // Switched off, the day goes as a daily-activity report: the base row only.
-      final body = ledger.days[day]!.seal(day, device, dailyOnly: !state.collecting);
-      ledger.sealedThrough = day;
-      await _saveV4();
-      if (!live()) return;
-      int? status;
-      try {
-        status = await http.post(endpoint, body, timeout: timeout);
-      } on Exception {
-        // Retry the same sealed body after the usual foreground backoff.
-      }
-      if (!live()) return;
-      switch (status) {
-        case 204:
-          ledger.days.remove(day);
-          _v4Failed = null;
-          await _saveV4();
-          if (!live()) return;
-        case 404:
-          _v4ClosedDay = today;
-          return;
-        case 400 || 413:
-          debugPrint('Usage v4 report refused ($status)');
-          ledger.days.remove(day);
-          await _saveV4();
-          if (!live()) return;
-        default:
-          _v4Failed = now;
-          return;
-      }
-    }
+    return;
   }
 
   /// Sends the days that are due, oldest first, one request each; stops at
   /// the first failure (and for the day at a 404). Only one run at a time.
-  Future<void> send() => _sending ??= _send().whenComplete(() => _sending = null);
+  Future<void> send() async {}
 
   Future<void> _send() async {
-    // A run belongs to the ledger it started with: turning off replaces it,
-    // so off and on again while a request waits leaves the run nothing to do.
-    final ledger = _ledger;
-    bool live() => ref.mounted && state.collecting && identical(_ledger, ledger);
-    if (!UsageBuild.active || !live()) return;
-    final now = _now();
-    if (_failedAt case final at? when !now.isBefore(at) && now.difference(at) < retryGap) return;
-    if (_closedDay == usageDay(now)) return;
-    _closedDay = null;
-    final due = _ledger.due(now);
-    if (due.isEmpty) {
-      // Days too old or given up may have gone.
-      _save();
-      return;
-    }
-    final device = _device ??= await ref.read(usageDeviceProvider)();
-    if (!live()) return;
-    final iid = _currentIid(now);
-    final http = ref.read(usageHttpProvider);
-    final endpoint = ref.read(usageEndpointProvider);
-    final lang = ref.read(usageLanguageProvider)();
-    for (final day in due) {
-      final record = _ledger.days[day];
-      if (record == null) continue;
-      Map<String, Object> body() =>
-          usagePayload(iid: iid, day: day, record: record, device: device, lang: lang, version: _contract);
-      var payload = body();
-      // The host would refuse it (400): not worth a request.
-      if (usageProblem(payload, now) != null) {
-        _ledger.drop(day);
-        continue;
-      }
-      int? status;
-      try {
-        status = await http.post(endpoint, jsonEncode(payload), timeout: timeout);
-        // A host from before v3 refuses its counts, one from before v2 the
-        // model and system: the same day again one contract lower, and that
-        // one for the rest of this run of the app.
-        while (status == 400 && (payload['v']! as int) > 1 && live()) {
-          _contract = (payload['v']! as int) - 1;
-          payload = body();
-          // No answer to the lower one is a failed send, not the earlier 400.
-          status = null;
-          status = await http.post(endpoint, jsonEncode(payload), timeout: timeout);
-        }
-      } catch (_) {
-        // Quietly: tried again the next time the app comes to the front.
-      }
-      // Turned off meanwhile: everything is gone already.
-      if (!live()) return;
-      switch (UsageReply.of(status)) {
-        case UsageReply.sent:
-          _ledger.sent(day);
-        case UsageReply.refused:
-          _ledger.drop(day);
-        case UsageReply.closed:
-          _closedDay = usageDay(now);
-          _save();
-          return;
-        case UsageReply.later:
-          _ledger.failed(day);
-          _failedAt = now;
-          _save();
-          return;
-      }
-    }
-    _failedAt = null;
-    _save();
+    return;
   }
 
   /// The install id, a new one when there is none or it is

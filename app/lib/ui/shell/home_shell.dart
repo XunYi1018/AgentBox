@@ -58,6 +58,7 @@ import '../web/dsh_web_launcher.dart';
 import 'adaptive/adaptive_layout.dart';
 import 'adaptive/adaptive_rail.dart';
 import 'adaptive/adaptive_scaffold.dart';
+import 'agentbox_home_view.dart';
 import 'drawer_drag.dart';
 import 'quick_panel.dart';
 import 'session_search_page.dart' show showSessionSearch;
@@ -346,6 +347,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     // panels show its conversation, new or not, instead of the DSH one behind it;
     // opening a DSH conversation from the drawer goes back to DSH.
     final engine = ref.watch(activeAgentBackendProvider);
+    final hasNativeDsh = ref.watch(activeHostHasNativeDshProvider);
     final external = engine != null;
     ref.listen(currentSessionProvider, (previous, next) {
       if (next != null && next != previous && ref.read(activeAgentBackendProvider) != null) {
@@ -353,14 +355,18 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
       }
     });
     // Another engine is another page: an agent's eases in rather than
-    // swapping under the finger that picked it.
+    // swapping under the finger that picked it. When the host has no native DSH
+    // (AgentBox slim container / agents-only remote) and no agent is active yet,
+    // show AgentBoxHomeView instead of the DSH-web-only ChatScreen.
     final chat =
         widget.chatBuilder?.call(_onMenu) ??
         KeyedSubtree(
-          key: ValueKey(engine ?? ''),
+          key: ValueKey(engine ?? (hasNativeDsh ? '' : '__agentbox_home__')),
           child: external
               ? FluidFadeIn(child: AgentChatScreen(onOpenDrawer: _onMenu))
-              : ChatScreen(onOpenDrawer: _onMenu, backdrop: false),
+              : hasNativeDsh
+              ? ChatScreen(onOpenDrawer: _onMenu, backdrop: false)
+              : AgentBoxHomeView(onOpenDrawer: _onMenu),
         );
     // The floating pet outside the app hears every pet state.
     ref.listen<void>(petOverlayBridgeProvider, (_, _) {});

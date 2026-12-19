@@ -75,7 +75,7 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../wallpaper/wallpaper_backdrop.dart';
 import 'tavern_arrive.dart';
-import 'tavern_channels_page.dart' show TavernChannelEditPage;
+import 'tavern_channels_page.dart' show TavernChannelEditPage, TavernChannelsPage;
 import 'tavern_canvas_view.dart';
 import 'tavern_component_view.dart';
 import 'tavern_group_page.dart';
@@ -565,8 +565,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     }
   }
 
-  /// No model to answer with yet: DeepSeek's own key, or a channel of one's own (the app's
-  /// providers are offered there too). Either one does.
+  /// 尚未配置模型渠道时：优先引导选择容器内 Agent 或任意 OpenAI 兼容服务商，不再强推 DeepSeek。
   Future<void> _openModelSetup() async {
     final l10n = context.l10n;
     final route = await showAppSheet<Route<void>>(
@@ -577,19 +576,19 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
           margin: _sheetMargin,
           children: [
             SettingsTile(
-              key: const ValueKey('tavern-setup-deepseek'),
-              icon: AppIcons.apiKey,
+              key: const ValueKey('tavern-setup-channels'),
+              icon: AppIcons.providers,
               tinted: false,
-              title: l10n.tavernSetupDeepSeek,
-              onTap: () =>
-                  Navigator.of(sheet).pop(MaterialPageRoute<void>(builder: (_) => const ApiKeyPage(onboarding: false))),
+              title: '选择容器 Agent 或已有渠道',
+              subtitle: '直接复用 Antigravity / MiniMax Code / DSH / Pi 等已登录 Agent（免 Key）',
+              onTap: () => Navigator.of(sheet).pop(TavernChannelsPage.route()),
             ),
             SettingsTile(
               key: const ValueKey('tavern-setup-channel'),
               icon: AppIcons.add,
               tinted: false,
               title: l10n.tavernChannelAdd,
-              subtitle: l10n.tavernSetupChannelNote,
+              subtitle: '支持 Gemini / MiniMax / OpenAI / OpenRouter / DeepSeek / 本地 Ollama 等',
               onTap: () => Navigator.of(sheet).pop(TavernChannelEditPage.route(null)),
             ),
           ],
@@ -3738,7 +3737,6 @@ class _KeyMissing extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
     return Padding(
@@ -3752,8 +3750,13 @@ class _KeyMissing extends StatelessWidget {
           children: [
             Icon(AppIcons.noApiKey, size: 18, color: dsh.textTertiary),
             const SizedBox(width: 10),
-            Expanded(child: Text(l10n.tavernKeyMissing, style: theme.textTheme.bodySmall)),
-            TextButton(onPressed: onAdd, child: Text(l10n.tavernKeyMissingAction)),
+            Expanded(
+              child: Text(
+                '尚未选择模型渠道，可一键使用容器 Agent 或添加任意 OpenAI 兼容模型',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+            TextButton(onPressed: onAdd, child: const Text('配置模型')),
           ],
         ),
       ),

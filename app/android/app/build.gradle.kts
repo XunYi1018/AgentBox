@@ -42,14 +42,14 @@ abstract class VariantResources : DefaultTask() {
 
     @TaskAction
     fun write() {
-        val main = "android:targetPackage=\"io.github.ccch1mneyyy.dsh_app\""
+        val main = "android:targetPackage=\"io.github.mindtrace.agentbox\""
         val text = sourceShortcuts.get().asFile.readText()
         check(main in text) { "shortcuts.xml no longer names the package as $main" }
         val root = outputDir.get().asFile
         val xmlDir = root.resolve("xml")
         xmlDir.mkdirs()
         xmlDir.resolve("shortcuts.xml").writeText(
-            text.replace(main, "android:targetPackage=\"io.github.ccch1mneyyy.dsh_app${suffix.get()}\""))
+            text.replace(main, "android:targetPackage=\"io.github.mindtrace.agentbox${suffix.get()}\""))
         if (generateRunIconBackground.get()) {
             val drawableDir = root.resolve("drawable")
             drawableDir.mkdirs()
@@ -83,8 +83,9 @@ abstract class VariantResources : DefaultTask() {
     }
 }
 
-// Per-ABI runtime bundles produced by runtime/build-runtime.sh.
-val runtimeOut = rootProject.file("../../runtime/out")
+// Per-ABI slim runtime bundles produced by runtime/build-slim-runtime.sh.
+val runtimeOut = rootProject.file("../../runtime/out-slim")
+val noBaseBuild = providers.environmentVariable("AGENTBOX_NO_BASE").orNull == "1"
 // libtawcroot.so for the opt-in tawcroot launch method (runtime/tawcroot/build.py; missing = unavailable).
 val tawcrootOut = rootProject.file("../../runtime/out-tawcroot")
 
@@ -105,7 +106,8 @@ android {
     // carry that API (no longer in android.jar). Device-test classpath only.
     useLibrary("android.test.base")
     useLibrary("android.test.runner")
-    ndkVersion = flutter.ndkVersion
+    // 优先使用本机已安装的 NDK 29，兼容未安装默认 NDK 28 的环境
+    ndkVersion = System.getenv("AGENTBOX_NDK_VERSION") ?: "29.0.14206865"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -117,12 +119,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.github.ccch1mneyyy.dsh_app"
+        applicationId = "io.github.mindtrace.agentbox"
         if (variantSuffix.isNotEmpty()) applicationIdSuffix = variantSuffix
         manifestPlaceholders["appLabel"] = when {
-            runBuild -> "DSH Run"
-            sideBuild -> "DSH Go 测试"
-            else -> "DSH Go"
+            runBuild -> "AgentBox Preview"
+            sideBuild -> "AgentBox Dev"
+            else -> "AgentBox"
         }
         // java.nio.file (symlinks while unpacking the rootfs) needs API 26.
         minSdk = 26
@@ -150,7 +152,7 @@ android {
             jniLibs.srcDir(File(tawcrootOut, "jniLibs"))
         }
         getByName("arm64") {
-            assets.srcDir(File(runtimeOut, "arm64-v8a/assets"))
+            assets.srcDir(File(runtimeOut, if (noBaseBuild) "arm64-v8a/assets-nobase" else "arm64-v8a/assets"))
             jniLibs.srcDir(File(runtimeOut, "arm64-v8a/jniLibs"))
         }
         getByName("x64") {
@@ -167,10 +169,11 @@ android {
             // sherpa_onnx_android_* 1.13.4 and ORT Android 1.27.0 each ship an ORT 1.27.0
             // (sherpa's own build): either serves both, with the same exports.
             pickFirsts += "**/libonnxruntime.so"
+            pickFirsts += "**/libtawcroot.so"
             // Dart uses the Sherpa C API; the C++ wrapper has no app consumer.
             excludes += "lib/*/libsherpa-onnx-cxx-api.so"
-            // Keep the Termux binaries byte-identical to runtime/out (their hashes are in the manifest).
-            keepDebugSymbols += listOf("**/libproot.so", "**/libproot-loader.so", "**/libtalloc.so", "**/libandroid-shmem.so", "**/libtawcroot.so")
+            // Keep the native helper binaries byte-identical to runtime/out-slim.
+            keepDebugSymbols += listOf("**/libproot.so", "**/libproot-loader.so", "**/libtalloc.so", "**/libandroid-shmem.so", "**/libtawcroot.so", "**/librootlaunch.so", "**/libhostbridge.so")
         }
         // BouncyCastle's Picnic signature tables (1.2 MB compressed): nothing here registers the PQC provider.
         resources.excludes += listOf(

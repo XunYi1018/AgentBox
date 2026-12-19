@@ -324,7 +324,23 @@ export function createAgentCommands(hub, {
     },
     async install(message) {
       const backend = str(message.backend, 128) ?? '';
-      return hub.install(backend, progress => push({ op: 'install-progress', backend, requestId: message.id, ...progress }));
+      const version = str(message.version, 64);
+      return hub.install(
+        backend,
+        progress => push({ op: 'install-progress', backend, requestId: message.id, ...progress }),
+        { version },
+      );
+    },
+    async uninstall(message) {
+      const backend = str(message.backend, 128) ?? '';
+      return hub.uninstall(
+        backend,
+        progress => push({ op: 'install-progress', backend, requestId: message.id, action: 'uninstall', ...progress }),
+      );
+    },
+    async 'check-updates'(message) {
+      const backend = str(message.backend, 128);
+      return hub.checkUpdates(backend || undefined);
     },
     async auth(message) {
       // With a backend: sign that CLI in on the host. With a key: a live session's own sign-in.

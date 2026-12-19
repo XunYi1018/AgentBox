@@ -314,8 +314,8 @@ class DshConnection {
     return baseUri.replace(path: uri.path, query: uri.hasQuery ? uri.query : null);
   }
 
-  Uri webSocketUri(String path) {
-    final http = resolve(path);
+  Uri webSocketUri(String path, [Map<String, String>? query]) {
+    final http = resolve(path, query);
     return http.replace(scheme: http.scheme == 'https' ? 'wss' : 'ws');
   }
 
@@ -582,9 +582,17 @@ class DshConnection {
   ///
   /// A missing/expired cookie fails the upgrade with HTTP 401 and a fence
   /// failure with 403; both surface as [DshHttpException].
-  Future<WebSocket> connectWebSocket(String path, {Duration? timeout}) async {
+  Future<WebSocket> connectWebSocket(String path, {Duration? timeout}) =>
+      _connectWebSocketUri(webSocketUri(path), timeout: timeout);
+
+  Future<WebSocket> connectWebSocketWithQuery(
+    String path,
+    Map<String, String> query, {
+    Duration? timeout,
+  }) => _connectWebSocketUri(webSocketUri(path, query), timeout: timeout);
+
+  Future<WebSocket> _connectWebSocketUri(Uri uri, {Duration? timeout}) async {
     final headers = <String, Object>{if (cookie != null) 'Cookie': cookie!.header, 'Host': ?hostHeader};
-    final uri = webSocketUri(path);
     var abandoned = false;
     try {
       return await WebSocket.connect(uri.toString(), headers: headers, customClient: _http)

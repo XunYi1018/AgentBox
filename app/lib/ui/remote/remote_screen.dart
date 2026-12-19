@@ -52,6 +52,8 @@ class RemoteScreen extends ConsumerStatefulWidget {
 }
 
 class _RemoteScreenState extends ConsumerState<RemoteScreen> {
+  /// AgentBox 隐藏官方 DSH Remote 中继登录与控制台入口，统一走 SSH / 局域网 agent-host。
+  static const _showOfficialRelay = false;
   @override
   void initState() {
     super.initState();
@@ -61,7 +63,6 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(ref.read(hostsProvider.notifier).ready);
-      unawaited(ref.read(relayAccountProvider.notifier).refresh());
     });
   }
 
@@ -141,15 +142,15 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
     final ssh = ref.watch(hostsProvider.select((s) => s.ssh));
     final readFailed = ref.watch(hostsProvider.select((s) => s.readError != null));
     final active = ref.watch(activeHostProvider);
-    final (signedIn, refreshing) = ref.watch(
-      relayAccountProvider.select((a) => (a.value?.signedIn ?? false, a.value?.refreshing ?? false)),
-    );
+    final (signedIn, refreshing) = _showOfficialRelay
+        ? ref.watch(relayAccountProvider.select((a) => (a.value?.signedIn ?? false, a.value?.refreshing ?? false)))
+        : (false, false);
     void push(Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
     return AppPage.list(
       title: l10n.commonRemoteHost,
-      subtitle: Text(l10n.remoteHostsIntro),
+      subtitle: const Text('通过 SSH 或局域网配对连接远端 agent-host，统一多端管理所有 Agent'),
       actions: [
-        if (signedIn)
+        if (_showOfficialRelay && signedIn)
           GlassIconButton(
             icon: AppIcons.refresh,
             tooltip: l10n.remoteRefreshHosts,
@@ -158,13 +159,13 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
         const AskAiButton(AskAiTopic.remote),
       ],
       children: [
-        const _AccountCard(),
+        if (_showOfficialRelay) const _AccountCard(),
         _ActiveCard(active: active),
-        if (signedIn) _RelayHostsSection(onUse: (h) => unawaited(_use(h)), onOffline: _useOffline),
+        if (_showOfficialRelay && signedIn) _RelayHostsSection(onUse: (h) => unawaited(_use(h)), onOffline: _useOffline),
         const _ComputersSection(),
         SettingsSection(
           title: l10n.remoteSshHosts,
-          footer: Text(l10n.remoteSshRequirements),
+          footer: const Text('默认仅通过 SSH 隧道启动远端 agent-host，无需远端安装 DSH Web。'),
           children: [
             if (readFailed)
               SettingsTile(
@@ -194,7 +195,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
           title: l10n.remoteConnectionSettings,
           children: [
             // Only meaningful once there is a host to come back to.
-            if (ssh.isNotEmpty || signedIn)
+            if (ssh.isNotEmpty)
               SettingsSwitchTile(
                 key: const ValueKey('remote-auto-connect'),
                 spot: Spots.remoteAutoConnect,
@@ -202,7 +203,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
                 value: ref.watch(remoteAutoConnectProvider),
                 onChanged: (value) => unawaited(ref.read(remoteAutoConnectProvider.notifier).set(value)),
               ),
-            // Always here: settings search lands on it, signed in or not.
+            // Always here: settings search lands on it.
             SettingsSwitchTile(
               key: const ValueKey('remote-compact-history'),
               spot: Spots.remoteCompactHistory,
@@ -229,13 +230,14 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
                 subtitle: l10n.devicesEntryHint,
                 onTap: () => push(const DevicesPage()),
               ),
-            SettingsTile(
-              icon: AppIcons.webConsole,
-              tinted: false,
-              title: l10n.remoteWebConsole,
-              subtitle: l10n.remoteWebConsoleProvider,
-              onTap: _openConsole,
-            ),
+            if (_showOfficialRelay)
+              SettingsTile(
+                icon: AppIcons.webConsole,
+                tinted: false,
+                title: l10n.remoteWebConsole,
+                subtitle: l10n.remoteWebConsoleProvider,
+                onTap: _openConsole,
+              ),
           ],
         ),
       ],

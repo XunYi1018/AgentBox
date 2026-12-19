@@ -8,10 +8,12 @@ import android.system.OsConstants
 import io.github.ccch1mneyyy.dsh_app.phone.PhoneGuest
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.util.concurrent.CountDownLatch
@@ -44,6 +46,7 @@ class DshProcess(
     @Volatile private var stopping = false
     @Volatile private var expectedExit = false
     @Volatile private var readyReported = false
+    @Volatile private var readyToken: String? = null
     private val startupSignal = CountDownLatch(1)
     @Volatile private var waiter: Thread? = null
     @Volatile private var stopper: Thread? = null
@@ -74,6 +77,12 @@ class DshProcess(
     var tawc: Boolean = false
         private set
 
+    /** This process runs natively inside an isolated Root mount namespace chroot ([RootChrootLaunch]). */
+    var rootChroot: Boolean = false
+        private set
+
+    @Volatile private var hostBridge: HostExecBridge? = null
+
     /** True only once tawcroot-specific launch setup (dev-view or process spawn) begins. */
     @Volatile var tawcLaunchAttempted: Boolean = false
         private set
@@ -88,33 +97,38 @@ class DshProcess(
      * [binds] are extra proot `-b host:guest` mounts, inserted before the guest command.
      * [safe] boots the rescue profile instead of `web` (see [SafeMode.profileArg]).
      */
-    fun start(guestEnv: Map<String, String>, binds: List<String> = emptyList(), safe: Boolean = false, phone: Boolean = false, directEngine: Boolean = false, directFailed: Boolean = false, searchOverlay: Boolean = false, authOverlay: Boolean = false, speechOverlay: Boolean = false, tawcEngine: Boolean = false, tawcFailed: Boolean = false, onLaunchMethod: ((Boolean) -> Unit)? = null) {
+    fun start(guestEnv: Map<String, String>, binds: List<String> = emptyList(), safe: Boolean = false, phone: Boolean = false, directEngine: Boolean = false, directFailed: Boolean = false, searchOverlay: Boolean = false, authOverlay: Boolean = false, speechOverlay: Boolean = false, tawcEngine: Boolean = false, tawcFailed: Boolean = false, rootMode: Boolean = false, hostBridgeEnabled: Boolean = true, hostExecUid: Int = 0, onLaunchMethod: ((Boolean) -> Unit)? = null) {
         check(process == null) { "already started" }
+        val rootMissing = if (rootMode && !safe) RootChrootLaunch.unavailable(context.applicationInfo.nativeLibraryDir) else "disabled"
+        val useRoot = rootMode && !safe && rootMissing == null
         // tawcroot wins over Direct when both are on; like Direct it needs PRoot's fake hard links gone.
-        val tawcWanted = tawcEngine && !safe
+        val tawcWanted = !useRoot && tawcEngine && !safe
         val tawcMissing = if (tawcWanted) TawcrootLaunch.unavailable(context.applicationInfo.nativeLibraryDir, android.os.Build.VERSION.SDK_INT) else null
         val tawcReady = tawcWanted && !tawcFailed && tawcMissing == null
-        var selection = if (tawcReady) DirectLaunch.select(rootfs, requested = true, safe = false)
+        var selection = if (useRoot || tawcReady) DirectLaunch.select(rootfs, requested = true, safe = false)
             else DirectLaunch.select(rootfs, directEngine, safe, directFailed)
         // Only PRoot's fake hard links stand in the way: tidy them once no runtime process is left.
         val tidy = selection.fallbackReason == DirectLaunch.INCOMPATIBLE
         val cleanup = reapStrays(allowObservationGap = true)
         if (tidy && cleanup.complete) selection = tidyLinks(binds)
-        tawc = tawcReady && selection.direct
-        direct = selection.direct && !tawcReady
+        rootChroot = useRoot && selection.direct
+        tawc = !rootChroot && tawcReady && selection.direct
+        direct = !rootChroot && selection.direct && !tawcReady
         directFallbackReason = selection.fallbackReason ?: when {
+            rootMode && !safe && rootMissing != null -> rootMissing
             tawcWanted && tawcFailed -> TawcrootLaunch.FAILED
             tawcMissing != null -> tawcMissing
-            (directEngine || tawcEngine) && safe -> "safeRecovery"
+            (directEngine || tawcEngine || rootMode) && safe -> "safeRecovery"
             else -> null
         }
-        launchDiagnostics.selected(if (tawc) "tawcroot" else if (direct) "direct" else "proot", directFallbackReason)
+        launchDiagnostics.selected(if (rootChroot) "root-chroot" else if (tawc) "tawcroot" else if (direct) "direct" else "proot", directFallbackReason)
         check(!cleanup.ownedRemaining) { "runtime cleanup incomplete; stop the engine and retry" }
         if (!cleanup.complete) listener.onLog("[dsh-app] starting with incomplete process observation; no captured runtime identities remain", "system")
-        val pidFile = File(rootfs, "tmp/dsh-web.pid")
+        val pidFile = File(rootfs, if (manifest.isSlimSchema) "tmp/agent-host.pid" else "tmp/dsh-web.pid")
         pidFile.delete() // also removes a stale/dangling symlink; never reuse a previous run's PID
         check(!java.nio.file.Files.exists(pidFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "cannot remove stale runtime pid file" }
         port = pickPort()
+        if (manifest.isSlimSchema && phone) phoneMounted = true
         val tmp = File(context.cacheDir, "proot-tmp").apply { mkdirs() }
         if (cleanup.canPruneTemp) {
             val reclaimed = ProotTempFiles.prune(tmp) { pid -> processReader.uid(pid) == null }
@@ -133,9 +147,10 @@ class DshProcess(
         val sameBind = DirectLaunch.samePathBind(rootfs)
         val launchArgv = DirectLaunch.prootArguments(rootfs, manifest.launchArgv, direct)
         val allBinds = binds.filterNot { expand(it) == sameBind }.distinct()
-        // PRoot's Node resolves through glibc, which fails A with a refused AAAA (#152): add Direct's resolver.
+        val hasProotDns = File(rootfs, "opt/dsh-go/direct/proot-dns.mjs").isFile
+        // PRoot's Node resolves through glibc, which fails A with a refused AAAA (#152): add Direct's resolver when shipped.
         val effectiveGuestEnv = guestEnv + ("DSH_GO_RUNTIME_ROOT" to rootfs.canonicalPath) +
-            listOfNotNull(if (direct) null else "NODE_OPTIONS" to DirectLaunch.prootNodeOptions(guestEnv["NODE_OPTIONS"]))
+            listOfNotNull(if (direct || rootChroot || !hasProotDns) null else "NODE_OPTIONS" to DirectLaunch.prootNodeOptions(guestEnv["NODE_OPTIONS"]))
         var guestEnvPlaced = false
         check(manifest.launchArgv.isNotEmpty()) { "runtime manifest has no launch.argv" }
         var bindsPlaced = false
@@ -197,26 +212,46 @@ class DshProcess(
             check(cleanup.complete) { "runtime cleanup incomplete; stop the engine and retry" }
             untangleTawcroot()
         }
-        if (direct) {
-            val plan = DirectLaunch.prepare(rootfs, manifest.abi, argv, env.toMap())
-            builder.command(plan.argv).directory(plan.cwd)
+        if (rootChroot) {
+            val bridge = if (hostBridgeEnabled) {
+                HostExecBridge(context, rootfs, hostExecUid) { listener.onLog(it, "system") }.also {
+                    if (it.start()) hostBridge = it
+                    else listener.onLog("[agentbox] continuing Root chroot without host bridge", "system")
+                }
+            } else null
+            val rootPlan = RootChrootLaunch.prepare(
+                context = context,
+                rootfs = rootfs,
+                port = port,
+                guestEnv = effectiveGuestEnv,
+                extraBinds = allBinds,
+                hostBridgeDir = bridge?.takeIf { hostBridge != null }?.socketDir,
+            )
+            builder.command(rootPlan.argv).directory(rootPlan.cwd)
             env.clear()
-            env.putAll(plan.environment)
-        }
-        if (tawcPlan != null) {
-            tawcLaunchAttempted = true
-            TawcrootLaunch.writeDevView(tawcPlan.devView)
-            tawcLaunchAttempted = false
-            builder.command(tawcPlan.argv).directory(File(tawcPlan.cwd))
-            env.clear()
-            env.putAll(tawcPlan.environment)
+            env.putAll(rootPlan.environment)
+        } else {
+            if (direct) {
+                val plan = DirectLaunch.prepare(rootfs, manifest.abi, argv, env.toMap())
+                builder.command(plan.argv).directory(plan.cwd)
+                env.clear()
+                env.putAll(plan.environment)
+            }
+            if (tawcPlan != null) {
+                tawcLaunchAttempted = true
+                TawcrootLaunch.writeDevView(tawcPlan.devView)
+                tawcLaunchAttempted = false
+                builder.command(tawcPlan.argv).directory(File(tawcPlan.cwd))
+                env.clear()
+                env.putAll(tawcPlan.environment)
+            }
         }
 
         readyReported = false
         if (directFallbackReason == DirectLaunch.INCOMPATIBLE) listener.onLog("[dsh-app] direct fallback: proot hard-link backing files need compatible launch; user preference and data retained", "system")
         if (directFallbackReason == DirectLaunch.FAILED) listener.onLog("[dsh-app] direct fallback: direct launch failed before with this runtime; turn Direct on again to retry", "system")
         if (directFallbackReason == TawcrootLaunch.FAILED) listener.onLog("[dsh-app] tawcroot fallback: tawcroot failed to start before with this runtime; turn tawcroot on again to retry", "system")
-        listener.onLog("[dsh-app] launch method: ${if (tawc) "tawcroot" else if (direct) "direct-glibc" else "proot"}${if ((directEngine || tawcEngine) && safe) " (safe recovery)" else ""}", "system")
+        listener.onLog("[dsh-app] launch method: ${if (rootChroot) "root-chroot" else if (tawc) "tawcroot" else if (direct) "direct-glibc" else "proot"}${if ((directEngine || tawcEngine) && safe) " (safe recovery)" else ""}", "system")
         listener.onLog("[dsh-app] launching ${builder.command().joinToString(" ") { redact(it) }}", "system")
         // stop() came in while this was being prepared: don't launch at all.
         if (stopping) {
@@ -244,10 +279,14 @@ class DshProcess(
                 process = null
                 stopper
             }
-            stopThread?.join()
+            stopThread?.join(8000)
             // An unexpected parent exit can leave tracees behind too. Keep the
             // controller's ownership until this UID sweep has finished.
-            if (stopThread == null) killStrays()
+            if (stopThread == null) {
+                hostBridge?.stop()
+                hostBridge = null
+                killStrays()
+            }
             listener.onExit(this, code, expectedExit)
         }
         // The port deadline starts only after a token. A stuck loader/Node can emit nothing.
@@ -354,23 +393,114 @@ class DshProcess(
         val p = process ?: return
         stopper = thread(name = "dsh-stop", isDaemon = true) {
             try {
-                val node = if (p.isAlive) guestRecord() else null
-                val proot = if (direct || tawc) null else node?.let { child -> processSnapshot().records.firstOrNull { it.pid == child.parent && it.proot } }
-                if (node != null) signalOwned(node, OsConstants.SIGTERM)
-                else if ((direct || tawc) && p.isAlive) p.destroy() // loader/preload may fail before writing its pid file
-                if (!waitExit(p, 5000) && proot != null) signalOwned(proot, OsConstants.SIGQUIT)
-                // Tawcroot needs no extra QUIT grace; retain PRoot and Direct's existing wait.
-                if (!tawc) waitExit(p, 2000)
+                // 优先通过本机回环 HTTP 优雅停机：跨 SELinux 域(untrusted_app → su)完全畅通，无需拉起 su。
+                val tok = readyToken
+                if (p.isAlive && (rootChroot || manifest.isSlimSchema) && !tok.isNullOrEmpty()) {
+                    requestHttpStop(port, tok)
+                    waitExit(p, 2000)
+                }
+                if (p.isAlive) {
+                    if (rootChroot) {
+                        // Root 模式下进程位于 su SELinux 域，App 无法直接 Os.kill/p.destroy；用受限超时的 su 精确终止。
+                        stopRootChrootProcess(p)
+                        waitExit(p, 2500)
+                    } else {
+                        val node = guestRecord()
+                        val proot = if (direct || tawc) null else node?.let { child -> processSnapshot().records.firstOrNull { it.pid == child.parent && it.proot } }
+                        if (node != null) signalOwned(node, OsConstants.SIGTERM)
+                        else if ((direct || tawc) && p.isAlive) p.destroy() // loader/preload may fail before writing its pid file
+                        if (!waitExit(p, 3500)) {
+                            if (node != null) signalOwned(node, OsConstants.SIGKILL)
+                            if (proot != null) signalOwned(proot, OsConstants.SIGQUIT)
+                        }
+                        if (!tawc) waitExit(p, 2000)
+                    }
+                }
             } finally {
+                hostBridge?.stop()
+                hostBridge = null
                 try {
-                    if (p.isAlive) p.destroyForcibly()
+                    if (p.isAlive) {
+                        if (rootChroot) stopRootChrootProcess(p, forceOnly = true)
+                        runCatching { p.destroyForcibly() }
+                    }
                 } finally {
-                    // Reap tracees before waiting: an OEM Process.waitFor may not
-                    // return until they exit. The waiter still retains this owner.
+                    // 关闭标准流句柄避免管道阻塞 su 退出，再回收残余进程并加严格上限，绝不永久阻塞在「正在停止」。
+                    runCatching { p.outputStream.close() }
+                    runCatching { p.inputStream.close() }
+                    runCatching { p.errorStream.close() }
                     killStrays()
-                    p.waitFor()
+                    val finished = runCatching { p.waitFor(3, TimeUnit.SECONDS) }.getOrDefault(!p.isAlive)
+                    if (!finished && p.isAlive) {
+                        listener.onLog("[dsh-app] stop timed out waiting for process exit; detaching waiter to avoid deadlock", "system")
+                        waiter?.interrupt()
+                    }
                 }
             }
+        }
+    }
+
+    /** 通过本机回环 HTTP 请求 agent-host 优雅关闭（约 50ms 退出，规避 SELinux 跨信号限制）。 */
+    private fun requestHttpStop(targetPort: Int, token: String) {
+        runCatching {
+            val conn = (URL("http://127.0.0.1:$targetPort/dsh-go/v1/agent-host").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 1200
+                readTimeout = 1500
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Connection", "close")
+            }
+            try {
+                conn.outputStream.use { it.write("""{"action":"stop"}""".toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    /** Root chroot 模式专用兜底停机：核验 /proc/<pid>/cmdline 仅终止本容器关联的 node/rootlaunch/su 进程。 */
+    private fun stopRootChrootProcess(p: Process, forceOnly: Boolean = false) {
+        val su = RootChrootLaunch.findSu() ?: return
+        val guestPid = runCatching {
+            (File(rootfs, "tmp/agent-host.pid").takeIf { it.isFile }
+                ?: File(rootfs, "tmp/dsh-web.pid").takeIf { it.isFile })
+                ?.readText()?.trim()?.toIntOrNull()
+        }.getOrNull()
+        val hostPid = runCatching {
+            val f = p.javaClass.getDeclaredField("pid")
+            f.isAccessible = true
+            (f.get(p) as? Number)?.toInt()
+        }.getOrNull()
+        val pids = listOfNotNull(guestPid, hostPid).filter { it > 1 }.distinct()
+        val portStr = port.toString()
+        val script = buildString {
+            if (!forceOnly && pids.isNotEmpty()) {
+                append("for pid in ").append(pids.joinToString(" ")).append("; do ")
+                append("if [ -r \"/proc/\$pid/cmdline\" ]; then ")
+                append("c=\$(tr '\\0' ' ' < \"/proc/\$pid/cmdline\" 2>/dev/null); ")
+                append("case \"\$c\" in *agent-host*|*dsh-go-agents*|*rootlaunch*|*su*) kill -TERM \"\$pid\" 2>/dev/null ;; esac; ")
+                append("fi; done; sleep 0.35; ")
+            }
+            if (pids.isNotEmpty()) {
+                append("for pid in ").append(pids.joinToString(" ")).append("; do ")
+                append("if [ -r \"/proc/\$pid/cmdline\" ]; then ")
+                append("c=\$(tr '\\0' ' ' < \"/proc/\$pid/cmdline\" 2>/dev/null); ")
+                append("case \"\$c\" in *agent-host*|*dsh-go-agents*|*rootlaunch*|*su*) kill -KILL \"\$pid\" 2>/dev/null ;; esac; ")
+                append("fi; done; ")
+            }
+            // 按 --port 匹配兜底清理本实例的 agent-host（绝不误杀其他应用的 node）
+            append("for f in /proc/[0-9]*/cmdline; do ")
+            append("c=\$(tr '\\0' ' ' < \"\$f\" 2>/dev/null); ")
+            append("case \"\$c\" in *dsh-go-agents.js*--port\\ ").append(portStr).append("*) ")
+            append("op=\${f#/proc/}; op=\${op%/cmdline}; kill -KILL \"\$op\" 2>/dev/null ;; esac; ")
+            append("done")
+        }
+        runCatching {
+            val killer = ProcessBuilder(su, "-c", script).redirectErrorStream(true).start()
+            if (!killer.waitFor(3, TimeUnit.SECONDS)) killer.destroyForcibly()
         }
     }
 
@@ -387,12 +517,17 @@ class DshProcess(
 
     private fun captureGuestRecord(): RuntimeProcessRecord? {
         return try {
-            val pid = File(rootfs, "tmp/dsh-web.pid").takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull() ?: return null
+            val pidFile = File(rootfs, "tmp/agent-host.pid").takeIf { it.isFile }
+                ?: File(rootfs, "tmp/dsh-web.pid").takeIf { it.isFile }
+                ?: return null
+            val pid = pidFile.readText().trim().toIntOrNull() ?: return null
             val records = processSnapshot().records
             val owned = RuntimeProcessOwnership.owned(records, setOf(rootfs.absolutePath, rootfs.canonicalPath), AndroidProcess.myPid())
             owned.forEach { cleanupKnown[it.pid] = it.started }
-            val record = owned.firstOrNull { it.pid == pid } ?: return null
-            if (record.argv.any { it.contains("/opt/node") || it.contains("dsh") }) record else null
+            val record = owned.firstOrNull { it.pid == pid }
+                ?: records.firstOrNull { it.pid == pid }
+                ?: return null
+            if (record.argv.any { it.contains("/opt/node") || it.contains("agent-host") || it.contains("dsh") }) record else null
         } catch (_: Exception) {
             null
         }
@@ -423,6 +558,7 @@ class DshProcess(
         val match = TOKEN_URL.find(line) ?: return
         val url = match.value
         val token = TOKEN_PARAM.find(url)?.groupValues?.get(1) ?: return
+        readyToken = token
         readyReported = true
         startupSignal.countDown()
         val base = "http://127.0.0.1:$port"

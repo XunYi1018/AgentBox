@@ -28,7 +28,6 @@ import '../../state/settings_state.dart';
 import '../../state/ui_mode_state.dart';
 import '../../ui_config/ui_skill.dart';
 import '../../usage/usage_stats.dart';
-import '../common/usage_privacy_notice.dart';
 import '../onboarding/onboarding_flow.dart';
 import '../onboarding/setup_progress.dart';
 import '../remote/remote_screen.dart';
@@ -74,19 +73,13 @@ OnboardingStep? initialOnboardingStep({
   final freshWelcome =
       needsRuntime && !prefs.localDeclined && prefs.setupStep == null && runtimeStepAsks(status) && !prefs.welcomeSeen;
   if (freshWelcome) return OnboardingStep.welcome;
-  if (!prefs.officialChannelsSeen && status.phase != RuntimePhase.installing) {
-    return OnboardingStep.officialChannels;
-  }
-  // Only a first install (nothing older to upgrade) that was not given up for
-  // a remote host.
+  // AgentBox 独立精简容器：跳过官方渠道声明页与 DeepSeek API Key 绑定页，装完即直接进入主界面。
   if (prefs.setupStep case final resume?
       when !prefs.localDeclined && (installedCurrent || status.installedVersion == null)) {
-    final connected = hasApiKey || hasCustomProvider || prefs.keySkipped;
     return switch (resume) {
       SetupStep.slim => OnboardingStep.slim,
       SetupStep.appearance => OnboardingStep.appearance,
       SetupStep.access => OnboardingStep.access,
-      SetupStep.connect when !connected => OnboardingStep.apiKey,
       _ => needsRuntime ? OnboardingStep.finishing : null,
     };
   }
@@ -97,7 +90,6 @@ OnboardingStep? initialOnboardingStep({
     if (prefs.localDeclined) return null;
     return OnboardingStep.runtime;
   }
-  if (!hasApiKey && !hasCustomProvider && !prefs.keySkipped) return OnboardingStep.apiKey;
   return null;
 }
 
@@ -197,12 +189,10 @@ class _RootGateState extends ConsumerState<RootGate> {
   }
 
   void _afterRuntime() {
-    // Boot DSH in the background while the user deals with the key.
+    // 容器就绪后直接后台拉起本地 agent-host，无需再走 DeepSeek Key 引导页。
     _autoStartDone = true;
     unawaited(EngineControl.ensureStarted(_container));
-    final settings = ref.read(settingsProvider);
-    final prefs = ref.read(onboardingPrefsProvider);
-    _goTo(settings.hasModelAccess || prefs.keySkipped ? null : OnboardingStep.apiKey);
+    _goTo(null);
   }
 
   void _afterKey() {
@@ -235,14 +225,13 @@ class _RootGateState extends ConsumerState<RootGate> {
     unawaited(EngineControl.ensureStarted(_container));
   }
 
-  /// 「本机」: unpack in the background, set up meanwhile.
+  /// 「本机」: 精简容器解压仅需数秒，直接进入解压等待并在就绪后立即进入主界面（跳过精简/Key等繁琐向导）。
   void _chooseLocal() {
     _observeSetup(UsageOperation.onboardingLocal);
     _beside = true;
-    unawaited(_prefs.setSetupStep(SetupStep.slim));
+    unawaited(_prefs.setSetupStep(SetupStep.finishing));
     _startUnpack();
-    _goTo(OnboardingStep.slim);
-    unawaited(showUsagePrivacyNotice(context, platform: ref.read(operatingSystemProvider)));
+    _goTo(OnboardingStep.finishing);
   }
 
   /// Past 要精简一点吗: on with the setup beside the unpack, or home from a
@@ -259,10 +248,7 @@ class _RootGateState extends ConsumerState<RootGate> {
   }
 
   void _afterAccess() {
-    final connected = ref.read(settingsProvider).hasModelAccess || ref.read(onboardingPrefsProvider).keySkipped;
-    if (connected) return _finishBeside();
-    unawaited(_prefs.setSetupStep(SetupStep.connect));
-    _goTo(OnboardingStep.apiKey);
+    _finishBeside();
   }
 
   /// Everything set: home if the runtime is there, else wait for it.
@@ -281,9 +267,7 @@ class _RootGateState extends ConsumerState<RootGate> {
   void _afterFinishing() {
     _startEngineBeside();
     _leaveBeside();
-    final settings = ref.read(settingsProvider);
-    final prefs = ref.read(onboardingPrefsProvider);
-    _goTo(settings.hasModelAccess || prefs.keySkipped ? null : OnboardingStep.apiKey);
+    _goTo(null);
   }
 
   void _leaveBeside() {
@@ -496,8 +480,7 @@ class _RootGateState extends ConsumerState<RootGate> {
           onWelcomeDone: () {
             unawaited(ref.read(onboardingPrefsProvider.notifier).markWelcomeSeen());
             _chooseRuntime = runtimeStepAsks(ref.read(localRuntimeProvider).status);
-            final seen = ref.read(onboardingPrefsProvider).officialChannelsSeen;
-            _goTo(seen ? OnboardingStep.runtime : OnboardingStep.officialChannels);
+            _goTo(OnboardingStep.runtime);
           },
           onOfficialChannelsDone: _afterOfficialChannels,
           onRuntimeDone: _afterRuntime,

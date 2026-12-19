@@ -1,22 +1,19 @@
-// Installs a backend's command on the host: the Claude SDK into the bridge's
-// data directory, Codex and Pi with `npm install --global` (on a phone that is
-// /usr/local, kept across engine upgrades), agy from its release manifest the
-// way its official install.sh does, in Node because a phone has no curl. No
-// login, session or input here.
+// 无硬编码版本锁的全量 Agent 包管理：
+// 支持安装（默认 latest 或指定版本）、更新到 latest、切换版本、卸载以及远端最新版本检测。
+// 覆盖 DSH (ACP)、MiniMax Code (mcode)、Claude SDK、Codex、Pi、Antigravity (agy)、
+// OpenCode、Gemini CLI、Qwen Code。
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { installClaudeSdk } from './claude-sdk.js';
+import { CLAUDE_SDK_PACKAGE, installClaudeSdk, uninstallClaudeSdk } from './claude-sdk.js';
 import { cleanAgentDiagnostic } from './diagnostics.js';
-import { installPackages, runManager } from './package-install.js';
+import { fetchNpmLatestVersion, installPackages, runManager, uninstallPackages } from './package-install.js';
 
-const CODEX_VERSION = '0.177.4';
-const PI_VERSION = '1.10.0';
-const PI_ACP_VERSION = '0.0.36';
 const MB = 1 << 20;
+const VERSION_PATTERN = /^[A-Za-z0-9._+-]{1,64}$/;
 
 /** install.sh's Linux platform names. Its musl probes, with the musl loader standing in for `ldd /bin/ls`. */
 function agyPlatform() {
@@ -34,17 +31,48 @@ export const agyRelease = {
   dir: '/usr/local/bin',
 };
 
-/** What installing `id` puts on this host, when the bridge can install it. */
-export function installationOf(id, module) {
-  if (id === 'claude') return { kind: 'claude-sdk', version: module.CLAUDE_SDK_VERSION };
-  if (id === 'codex') return { kind: 'npm-global', version: CODEX_VERSION, packages: [{ name: '@openai/codex', version: CODEX_VERSION }] };
-  if (id === 'acp:pi') {
-    return { kind: 'npm-global', version: PI_VERSION,
-      packages: [{ name: '@earendil-works/pi-coding-agent', version: PI_VERSION }, { name: 'pi-acp', version: PI_ACP_VERSION }] };
+function sanitizeVersion(raw, fallback = 'latest') {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  return VERSION_PATTERN.test(trimmed) ? trimmed : fallback;
+}
+
+/** 返回该后端的包安装规格；不再锁死旧版本，默认 latest 并允许用户指定版本。 */
+export function installationOf(id, module, requestedVersion) {
+  const v = sanitizeVersion(requestedVersion, 'latest');
+  switch (id) {
+    case 'claude': {
+      const sdkVer = requestedVersion ? v : (module?.CLAUDE_SDK_VERSION || 'latest');
+      return { kind: 'claude-sdk', version: sdkVer, primaryPackage: CLAUDE_SDK_PACKAGE };
+    }
+    case 'codex':
+      return { kind: 'npm-global', version: v, primaryPackage: '@openai/codex', packages: [{ name: '@openai/codex', version: v }] };
+    case 'acp:dsh':
+      return { kind: 'npm-global', version: v, primaryPackage: '@deepseek-ai/dsh', packages: [{ name: '@deepseek-ai/dsh', version: v }] };
+    case 'acp:mcode':
+      return { kind: 'npm-global', version: v, primaryPackage: '@minimax-ai/code', packages: [{ name: '@minimax-ai/code', version: v }] };
+    case 'acp:pi':
+      return {
+        kind: 'npm-global',
+        version: v,
+        primaryPackage: '@earendil-works/pi-coding-agent',
+        packages: [
+          { name: '@earendil-works/pi-coding-agent', version: v },
+          { name: 'pi-acp', version: 'latest' },
+        ],
+      };
+    case 'acp:opencode':
+      return { kind: 'npm-global', version: v, primaryPackage: 'opencode-ai', packages: [{ name: 'opencode-ai', version: v }] };
+    case 'acp:gemini':
+      return { kind: 'npm-global', version: v, primaryPackage: '@google/gemini-cli', packages: [{ name: '@google/gemini-cli', version: v }] };
+    case 'acp:qwen':
+      return { kind: 'npm-global', version: v, primaryPackage: '@qwen-code/qwen-code', packages: [{ name: '@qwen-code/qwen-code', version: v }] };
+    case 'acp:agy':
+      return agyRelease.platform ? { kind: 'agy-release', version: 'latest', primaryPackage: 'agy' } : undefined;
+    default:
+      return undefined;
   }
-  // The release manifest names the version, so there is none to pin.
-  if (id === 'acp:agy' && agyRelease.platform) return { kind: 'agy-release', version: 'latest' };
-  return undefined;
 }
 
 async function download(url, signal) {
@@ -110,7 +138,6 @@ async function installAgy({ signal, onProgress }) {
   }
 }
 
-// Hub tracks its detection separately; it may outlive the install deadline.
 async function verifyUntilStopped(verify, signal) {
   if (signal.aborted) return { installed: false };
   let stop;
@@ -120,15 +147,14 @@ async function verifyUntilStopped(verify, signal) {
   finally { signal.removeEventListener('abort', stop); }
 }
 
-/** `verify()` detects the backend again; an install only counts once detection finds it. */
-export async function installAgent(id, module, dataRoot, { signal: shutdown, installTimeoutMs = 10 * 60_000, onProgress, verify, env } = {}) {
-  // Registry checks, retries, downloads and verification share one deadline per job.
+/** 安装或更新/切换指定 Agent 版本。 */
+export async function installAgent(id, module, dataRoot, { version, signal: shutdown, installTimeoutMs = 10 * 60_000, onProgress, verify, env } = {}) {
   const deadline = AbortSignal.timeout(installTimeoutMs);
   const signal = shutdown ? AbortSignal.any([shutdown, deadline]) : deadline;
-  const spec = installationOf(id, module);
+  const spec = installationOf(id, module, version);
+  if (!spec) return { ok: false, tail: [`Backend ${id} is not managed by package installer.`] };
   if (id === 'claude') {
     const result = await installClaudeSdk(dataRoot, spec.version, { signal, onProgress, env });
-    // The SDK reports every abort as cancellation in the final diagnostic.
     if (signal.reason?.name === 'TimeoutError' && !result.ok && Array.isArray(result.tail) && result.tail.length > 0) {
       result.tail[result.tail.length - 1] = 'SDK installation timed out.';
     }
@@ -140,7 +166,7 @@ export async function installAgent(id, module, dataRoot, { signal: shutdown, ins
       ? await installAgy({ signal, onProgress })
       : await installPackages(spec.packages, { global: true, signal, onProgress, env });
     let ok = result.code === 0 && !signal.aborted;
-    if (ok) {
+    if (ok && verify) {
       const detected = await verifyUntilStopped(verify, signal);
       ok = detected.installed;
       if (!ok && !signal.aborted) result.tail.push(cleanAgentDiagnostic(detected.hint ?? 'The installed command was not found on this host.'));
@@ -155,4 +181,59 @@ export async function installAgent(id, module, dataRoot, { signal: shutdown, ins
     onProgress?.({ stage: 'failed', manager });
     return { ok: false, tail: [cleanAgentDiagnostic(error.message)] };
   }
+}
+
+/** 卸载指定 Agent。 */
+export async function uninstallAgent(id, module, dataRoot, { signal: shutdown, onProgress, env } = {}) {
+  const spec = installationOf(id, module);
+  if (!spec) return { ok: false, tail: [`Backend ${id} cannot be uninstalled automatically.`] };
+  if (id === 'claude') {
+    return uninstallClaudeSdk(dataRoot, { onProgress });
+  }
+  if (spec.kind === 'agy-release') {
+    onProgress?.({ stage: 'starting', manager: 'agy' });
+    try {
+      const target = join(agyRelease.dir, 'agy');
+      if (existsSync(target)) rmSync(target, { force: true });
+      onProgress?.({ stage: 'complete', manager: 'agy' });
+      return { ok: true };
+    } catch (error) {
+      onProgress?.({ stage: 'failed', manager: 'agy' });
+      return { ok: false, tail: [cleanAgentDiagnostic(error.message)] };
+    }
+  }
+  const names = spec.packages.map(p => p.name);
+  const result = await uninstallPackages(names, { signal: shutdown, onProgress, env });
+  const ok = result.code === 0;
+  onProgress?.({ stage: ok ? 'complete' : 'failed', manager: result.manager?.name ?? 'npm' });
+  return ok ? { ok: true } : { ok: false, tail: result.tail.slice(-20) };
+}
+
+/** 查询指定 Agent 远端最新版本，供前端展示更新提示。 */
+export async function checkAgentUpdate(id, module, { currentVersion, signal, env } = {}) {
+  const spec = installationOf(id, module);
+  if (!spec) return undefined;
+  let latestVersion;
+  if (spec.kind === 'agy-release') {
+    try {
+      const timeout = AbortSignal.timeout(8_000);
+      const merged = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const res = await fetch(`${agyRelease.manifests}/${agyRelease.platform}.json`, { signal: merged });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data?.version === 'string' && data.version) latestVersion = data.version;
+      }
+    } catch { /* ignore */ }
+  } else if (spec.primaryPackage) {
+    latestVersion = await fetchNpmLatestVersion(spec.primaryPackage, { env, signal });
+  }
+  const cleanCur = typeof currentVersion === 'string' ? currentVersion.replace(/^v/i, '').trim() : undefined;
+  const cleanLat = typeof latestVersion === 'string' ? latestVersion.replace(/^v/i, '').trim() : undefined;
+  return {
+    id,
+    package: spec.primaryPackage,
+    currentVersion: cleanCur ?? null,
+    latestVersion: cleanLat ?? null,
+    updateAvailable: Boolean(cleanCur && cleanLat && cleanCur !== cleanLat),
+  };
 }
