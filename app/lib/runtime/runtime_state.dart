@@ -243,8 +243,15 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
     if (ref.mounted) await _refresh();
   }
 
-  Future<({String path, int bytes})> exportContainer({String? destPath}) =>
-      _bridge.exportContainer(destPath: destPath);
+  Future<({String path, int bytes, bool sanitized})> exportContainer({String? destPath, bool sanitize = false}) =>
+      _bridge.exportContainer(destPath: destPath, sanitize: sanitize);
+
+  Future<HostSecurityState> getHostSecurityState({int limit = 120}) => _bridge.getHostSecurityState(limit: limit);
+
+  Future<HostSecurityState> setHostGuard({required bool enabled, required List<String> customDenyRules}) =>
+      _bridge.setHostGuard(enabled: enabled, customDenyRules: customDenyRules);
+
+  Future<HostSecurityState> clearHostAudit() => _bridge.clearHostAudit();
 
   Future<({bool ok, String? distro, String? nodeVersion})> importRootfs(String srcPath) async {
     final result = await _bridge.importRootfs(srcPath);

@@ -344,11 +344,27 @@ internal fun syncDirectory(directory: File) {
 
 /** What 「重置运行环境」 can keep of the user's /root (paths under the rootfs). */
 enum class ResetKeep(val wire: String, val paths: List<String>) {
-    /** `$DSH_HOME/dsh-go` (ui.json) and both user skill roots: small, written by the user, harmless. */
-    UI_AND_SKILLS("uiAndSkills", listOf("root/.dsh/dsh-go", "root/.dsh/skills", "root/.agents/skills")),
+    /** `$DSH_HOME/dsh-go` (ui.json)、全 Agent 共享 Skills 与用户自定义脚本目录。 */
+    UI_AND_SKILLS(
+        "uiAndSkills",
+        listOf("root/.dsh/dsh-go", "root/.dsh/skills", "root/.agents/skills", "root/bin"),
+    ),
 
-    /** Installed plugins with their settings, the global settings layer and the home `.env`. */
-    PLUGINS_AND_SETTINGS("pluginsAndSettings", listOf("root/.dsh/profiles", "root/.dsh/cordis.patch.yml", "root/.dsh/.env"));
+    /** 全部多 Agent 配置、登录态、插件与环境变量（互不嵌套，防止重置丢失 Antigravity/MiniMax/Pi/DSH 数据）。 */
+    PLUGINS_AND_SETTINGS(
+        "pluginsAndSettings",
+        listOf(
+            "root/.dsh/profiles",
+            "root/.dsh/cordis.patch.yml",
+            "root/.dsh/.env",
+            "root/.dsh-go",
+            "root/.gemini",
+            "root/.minimax",
+            "root/.pi",
+            "root/.claude",
+            "root/.codex",
+        ),
+    );
 
     companion object {
         /** Every path a reset can keep; none lies inside another. */

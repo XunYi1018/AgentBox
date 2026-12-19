@@ -2,8 +2,9 @@
 // 支持安装（默认 latest 或指定版本）、更新到 latest、切换版本、卸载以及远端最新版本检测。
 // 覆盖 DSH (ACP)、MiniMax Code (mcode)、Claude SDK、Codex、Pi、Antigravity (agy)、
 // OpenCode、Gemini CLI、Qwen Code。
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -120,11 +121,28 @@ async function installAgy({ signal, onProgress }) {
     }
     signal?.throwIfAborted();
     mkdirSync(agyRelease.dir, { recursive: true });
+    const targetBin = join(agyRelease.dir, 'agy');
+    const backupBin = join(agyRelease.dir, 'agy.old');
+    const backupVerFile = join(agyRelease.dir, '.agy.old.version');
+    if (existsSync(targetBin)) {
+      try {
+        let prevVer = '';
+        try {
+          const out = String(execFileSync(targetBin, ['--version'], { timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] }) ?? '');
+          const m = out.match(/(\d+\.\d+\.\d+[A-Za-z0-9._-]*)/);
+          if (m) prevVer = m[1];
+        } catch { /* ignore */ }
+        copyFileSync(targetBin, backupBin);
+        chmodSync(backupBin, 0o755);
+        writeFileSync(backupVerFile, prevVer ? `${prevVer}\n` : '', { mode: 0o644 });
+        line(`Backed up previous agy (${prevVer || 'unknown'}) -> ${backupBin}`);
+      } catch { /* backup best-effort */ }
+    }
     const staged = join(agyRelease.dir, `.agy-${process.pid}`);
     try {
       copyFileSync(binary, staged);
       chmodSync(staged, 0o755);
-      renameSync(staged, join(agyRelease.dir, 'agy'));
+      renameSync(staged, targetBin);
     } finally {
       rmSync(staged, { force: true });
     }

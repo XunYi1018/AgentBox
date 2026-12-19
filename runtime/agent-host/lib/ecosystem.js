@@ -18,7 +18,9 @@ async function openSqliteSafe(dbPath, { readOnly = true } = {}) {
   if (!existsSync(dbPath)) return null;
   try {
     const { DatabaseSync } = await import('node:sqlite');
-    return new DatabaseSync(dbPath, { readOnly });
+    const db = new DatabaseSync(dbPath, { readOnly });
+    try { db.exec('PRAGMA busy_timeout = 3000;'); } catch { /* ignore */ }
+    return db;
   } catch {
     return null;
   }
@@ -1533,7 +1535,7 @@ async function importNativeMcpConfigs(existingMap) {
   return imported;
 }
 
-async function loadUserMcpServers(dataRoot) {
+export async function loadUserMcpServers(dataRoot) {
   const path = mcpStorePath(dataRoot);
   const doc = await readJsonSafe(path, null);
   const map = new Map();
@@ -1550,7 +1552,7 @@ async function loadUserMcpServers(dataRoot) {
 }
 
 /** 探测 AgentBox 内置 MCP（phone / peers / dsh）与各 Agent 插件自带 MCP。 */
-async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
+export async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
   const overrides = await readJsonSafe(mcpBuiltinOverridesPath(dataRoot), {});
   const extras = [];
   const seen = new Set(userMap.keys());
@@ -1738,7 +1740,7 @@ async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
   return extras;
 }
 
-async function syncMcpToNativeAgents(serversMap) {
+export async function syncMcpToNativeAgents(serversMap) {
   const list = [...serversMap.values()];
   const synced = [];
 

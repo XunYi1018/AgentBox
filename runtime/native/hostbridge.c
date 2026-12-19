@@ -16,6 +16,7 @@
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -26,9 +27,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -267,8 +270,256 @@ static int run_client(int argc, char **argv) {
 
 static const char *g_rootfs = NULL;
 static const char *g_rootlaunch = NULL;
+static const char *g_audit_file = NULL;
+static const char *g_guard_file = NULL;
+static uid_t g_allow_uid = (uid_t)-1;
 
-static void handle_client(int cfd, uid_t exec_uid) {
+static void build_cmd_summary(uint32_t argc, char **argv, char *out, size_t cap) {
+    if (cap == 0) return;
+    size_t pos = 0;
+    for (uint32_t i = 0; i < argc && pos + 2 < cap; i++) {
+        if (i > 0) out[pos++] = ' ';
+        const char *a = argv[i] ? argv[i] : "";
+        while (*a && pos + 1 < cap) {
+            out[pos++] = (*a == '\n' || *a == '\r') ? ' ' : *a;
+            a++;
+        }
+    }
+    out[pos] = '\0';
+}
+
+static void normalize_lower(const char *src, char *dst, size_t cap) {
+    if (cap == 0) return;
+    size_t pos = 0;
+    int prev_space = 1;
+    while (*src && pos + 1 < cap) {
+        unsigned char c = (unsigned char)*src++;
+        if (isspace(c)) {
+            if (!prev_space) {
+                dst[pos++] = ' ';
+                prev_space = 1;
+            }
+        } else {
+            dst[pos++] = (char)tolower(c);
+            prev_space = 0;
+        }
+    }
+    if (pos > 0 && dst[pos - 1] == ' ') pos--;
+    dst[pos] = '\0';
+}
+
+static int is_boundary_before(const char *base, const char *p) {
+    if (p == base) return 1;
+    char c = *(p - 1);
+    return c == ' ' || c == ';' || c == '&' || c == '|' || c == '(' || c == '"' || c == '\'';
+}
+
+static int is_dangerous_rm_target(const char *tok) {
+    char clean[128];
+    size_t n = 0;
+    while (*tok && n + 1 < sizeof(clean)) {
+        char c = *tok++;
+        if (c == '"' || c == '\'' || c == ';') continue;
+        clean[n++] = c;
+    }
+    while (n > 1 && clean[n - 1] == '/') n--;
+    clean[n] = '\0';
+    static const char *const bad[] = {
+        "/", "/*",
+        "/data", "/data/*", "/data/adb", "/data/adb/*", "/data/data", "/data/data/*", "/data/user", "/data/user/*",
+        "/system", "/system/*", "/vendor", "/vendor/*", "/product", "/product/*", "/apex", "/apex/*",
+        "/sdcard", "/sdcard/*", "/storage", "/storage/*",
+        "/storage/emulated", "/storage/emulated/0", "/storage/emulated/0/*",
+        "/dev", "/proc", "/sys", "/etc", "/boot",
+        NULL
+    };
+    for (int i = 0; bad[i] != NULL; i++) {
+        if (strcmp(clean, bad[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int has_rm_recursive_dangerous_target(const char *norm) {
+    const char *p = norm;
+    while ((p = strstr(p, "rm ")) != NULL) {
+        if (is_boundary_before(norm, p)) {
+            const char *q = p + 3;
+            int has_recursive = 0;
+            int has_bad_target = 0;
+            while (*q) {
+                while (*q == ' ') q++;
+                if (!*q || *q == ';' || *q == '&' || *q == '|') break;
+                const char *start = q;
+                while (*q && *q != ' ' && *q != ';' && *q != '&' && *q != '|') q++;
+                size_t tlen = (size_t)(q - start);
+                char tok[128];
+                if (tlen >= sizeof(tok)) tlen = sizeof(tok) - 1;
+                memcpy(tok, start, tlen);
+                tok[tlen] = '\0';
+                if (tok[0] == '-') {
+                    if (strcmp(tok, "--recursive") == 0 ||
+                        (tok[1] != '-' && (strchr(tok + 1, 'r') != NULL || strchr(tok + 1, 'R') != NULL))) {
+                        has_recursive = 1;
+                    }
+                } else if (is_dangerous_rm_target(tok)) {
+                    has_bad_target = 1;
+                }
+            }
+            if (has_recursive && has_bad_target) return 1;
+        }
+        p += 3;
+    }
+    return 0;
+}
+
+static int check_command_guard(const char *raw_cmd, char *rule_out, size_t rule_cap) {
+    int enabled = 1;
+    char custom_rules[32][128];
+    int custom_count = 0;
+
+    if (g_guard_file && *g_guard_file) {
+        FILE *fp = fopen(g_guard_file, "r");
+        if (fp) {
+            char line[256];
+            while (fgets(line, sizeof(line), fp)) {
+                size_t l = strlen(line);
+                while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+                if (strcmp(line, "enabled=0") == 0) {
+                    enabled = 0;
+                } else if (strcmp(line, "enabled=1") == 0) {
+                    enabled = 1;
+                } else if (strncmp(line, "deny=", 5) == 0 && line[5] != '\0' && custom_count < 32) {
+                    normalize_lower(line + 5, custom_rules[custom_count], sizeof(custom_rules[custom_count]));
+                    if (custom_rules[custom_count][0] != '\0') custom_count++;
+                }
+            }
+            fclose(fp);
+        }
+    }
+    if (!enabled) return 0;
+
+    char norm[2048];
+    normalize_lower(raw_cmd, norm, sizeof(norm));
+
+    if (has_rm_recursive_dangerous_target(norm)) {
+        snprintf(rule_out, rule_cap, "rm-critical-path");
+        return 1;
+    }
+    if (strstr(norm, "dd ") != NULL &&
+        (strstr(norm, "of=/dev/block") != NULL || strstr(norm, "of=/dev/mmcblk") != NULL ||
+         strstr(norm, "of=/dev/sd") != NULL || strstr(norm, "of=/dev/nvme") != NULL)) {
+        snprintf(rule_out, rule_cap, "dd-raw-block");
+        return 1;
+    }
+    if (strstr(norm, "mkfs") != NULL || strstr(norm, "mke2fs") != NULL ||
+        strstr(norm, "wipefs") != NULL || strstr(norm, "blkdiscard") != NULL) {
+        snprintf(rule_out, rule_cap, "filesystem-format");
+        return 1;
+    }
+    if (strstr(norm, "reboot bootloader") != NULL || strstr(norm, "reboot recovery") != NULL ||
+        strstr(norm, "reboot edl") != NULL || strstr(norm, "reboot fastboot") != NULL ||
+        strstr(norm, "--wipe_data") != NULL) {
+        snprintf(rule_out, rule_cap, "dangerous-reboot");
+        return 1;
+    }
+    if (strstr(norm, "pm uninstall") != NULL || strstr(norm, "pm clear com.android.systemui") != NULL) {
+        snprintf(rule_out, rule_cap, "pm-destructive");
+        return 1;
+    }
+    for (int i = 0; i < custom_count; i++) {
+        if (strstr(norm, custom_rules[i]) != NULL) {
+            snprintf(rule_out, rule_cap, "custom:%s", custom_rules[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void json_escape_append(char *dst, size_t cap, size_t *pos, const char *src) {
+    if (!src) src = "";
+    while (*src && *pos + 8 < cap) {
+        unsigned char c = (unsigned char)*src++;
+        if (c == '"' || c == '\\') {
+            dst[(*pos)++] = '\\';
+            dst[(*pos)++] = (char)c;
+        } else if (c == '\n') {
+            dst[(*pos)++] = '\\'; dst[(*pos)++] = 'n';
+        } else if (c == '\r') {
+            dst[(*pos)++] = '\\'; dst[(*pos)++] = 'r';
+        } else if (c == '\t') {
+            dst[(*pos)++] = '\\'; dst[(*pos)++] = 't';
+        } else if (c < 0x20) {
+            *pos += (size_t)snprintf(dst + *pos, cap - *pos, "\\u%04x", (unsigned)c);
+        } else {
+            dst[(*pos)++] = (char)c;
+        }
+    }
+    dst[*pos] = '\0';
+}
+
+static void append_audit_log(uid_t peer_uid, uid_t exec_uid, const char *cwd,
+                             const char *cmd, int exit_code, int blocked, const char *rule) {
+    if (!g_audit_file || !*g_audit_file) return;
+    int fd = open(g_audit_file, O_CREAT | O_RDWR | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    if (flock(fd, LOCK_EX) != 0) {
+        close(fd);
+        return;
+    }
+
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    long long ts_ms = (long long)tv.tv_sec * 1000LL + (long long)(tv.tv_usec / 1000);
+
+    char line[3072];
+    size_t pos = (size_t)snprintf(
+        line, sizeof(line),
+        "{\"ts\":%lld,\"uid\":%u,\"execUid\":%u,\"exitCode\":%d,\"blocked\":%s,\"rule\":\"",
+        ts_ms, (unsigned)peer_uid, (unsigned)exec_uid, exit_code, blocked ? "true" : "false"
+    );
+    json_escape_append(line, sizeof(line), &pos, rule ? rule : "");
+    pos += (size_t)snprintf(line + pos, sizeof(line) - pos, "\",\"cwd\":\"");
+    json_escape_append(line, sizeof(line), &pos, cwd ? cwd : "/");
+    pos += (size_t)snprintf(line + pos, sizeof(line) - pos, "\",\"cmd\":\"");
+    json_escape_append(line, sizeof(line), &pos, cmd ? cmd : "");
+    if (pos + 4 < sizeof(line)) {
+        memcpy(line + pos, "\"}\n", 3);
+        pos += 3;
+        line[pos] = '\0';
+    }
+    (void)write_all(fd, line, pos);
+
+    /* Ring-buffer cap: keep audit log <= 64 KB */
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size > 65536) {
+        size_t sz = (size_t)st.st_size;
+        char *buf = (char *)malloc(sz + 1);
+        if (buf) {
+            if (lseek(fd, 0, SEEK_SET) == 0) {
+                ssize_t nr = read(fd, buf, sz);
+                if (nr > 32768) {
+                    char *cut = (char *)memchr(buf + (nr / 2), '\n', (size_t)(nr - nr / 2));
+                    if (cut && cut + 1 < buf + nr) {
+                        size_t keep = (size_t)((buf + nr) - (cut + 1));
+                        if (ftruncate(fd, 0) == 0 && lseek(fd, 0, SEEK_SET) == 0) {
+                            (void)write_all(fd, cut + 1, keep);
+                        }
+                    }
+                }
+            }
+            free(buf);
+        }
+    }
+
+    if (g_allow_uid != (uid_t)-1) {
+        (void)fchown(fd, g_allow_uid, g_allow_uid);
+    }
+    (void)fchmod(fd, 0600);
+    (void)flock(fd, LOCK_UN);
+    close(fd);
+}
+
+static void handle_client(int cfd, uid_t peer_uid, uid_t exec_uid) {
     uint8_t type = 0;
     uint8_t *payload = NULL;
     uint32_t len = 0;
@@ -317,6 +568,31 @@ static void handle_client(int cfd, uid_t exec_uid) {
         off += al;
     }
     free(payload);
+
+    char cmd_summary[1536];
+    build_cmd_summary(argc, argv, cmd_summary, sizeof(cmd_summary));
+
+    /* 高危命令护栏校验（默认开启，支持 App 实时启停与自定义拦截词） */
+    char blocked_rule[160];
+    blocked_rule[0] = '\0';
+    if (check_command_guard(cmd_summary, blocked_rule, sizeof(blocked_rule))) {
+        char msg[512];
+        snprintf(
+            msg, sizeof(msg),
+            "[host-guard] 高危宿主命令已拦截（规则: %s）：%s\n"
+            "如需放行，请在 AgentBox → 引擎设置 → 宿主安全护栏中临时关闭或调整规则。\n",
+            blocked_rule, cmd_summary
+        );
+        send_frame(cfd, FRAME_STDERR, msg, (uint32_t)strlen(msg));
+        int32_t nc = htonl(126);
+        send_frame(cfd, FRAME_EXIT, &nc, 4);
+        append_audit_log(peer_uid, exec_uid, cwd, cmd_summary, 126, 1, blocked_rule);
+        for (uint32_t i = 0; i < argc; i++) free(argv[i]);
+        free(argv);
+        free(cwd);
+        close(cfd);
+        return;
+    }
 
     /* 构造实际要执行的命令：host-sh 和 su 走 /system/bin/sh；sudo 在容器内以 root 运行 */
     char **exec_argv = argv;
@@ -525,6 +801,7 @@ static void handle_client(int cfd, uid_t exec_uid) {
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1);
     int32_t net_code = htonl((uint32_t)code);
     send_frame(cfd, FRAME_EXIT, &net_code, 4);
+    append_audit_log(peer_uid, exec_uid, cwd, cmd_summary, code, 0, "");
 
     for (uint32_t i = 0; i < argc; i++) free(argv[i]);
     free(argv);
@@ -614,12 +891,17 @@ static int run_server(int argc, char **argv) {
             g_rootfs = argv[++i];
         } else if (strcmp(argv[i], "--rootlaunch") == 0 && i + 1 < argc) {
             g_rootlaunch = argv[++i];
+        } else if (strcmp(argv[i], "--audit-file") == 0 && i + 1 < argc) {
+            g_audit_file = argv[++i];
+        } else if (strcmp(argv[i], "--guard-file") == 0 && i + 1 < argc) {
+            g_guard_file = argv[++i];
         }
     }
     if (!sock_path || allow_uid == (uid_t)-1) {
         fprintf(stderr, "usage: libhostbridge.so server --socket PATH --allow-uid UID [--exec-uid 0|2000]\n");
         return 2;
     }
+    g_allow_uid = allow_uid;
 
     prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
     signal(SIGPIPE, SIG_IGN);
@@ -696,7 +978,7 @@ static int run_server(int argc, char **argv) {
             signal(SIGCHLD, SIG_DFL);
             signal(SIGTERM, SIG_DFL);
             signal(SIGINT, SIG_DFL);
-            handle_client(cfd, exec_uid);
+            handle_client(cfd, cred.uid, exec_uid);
             _exit(0);
         }
         close(cfd);

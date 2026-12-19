@@ -20,6 +20,8 @@ class HostExecBridge(
 ) {
     val socketDir: File = File(context.filesDir, "runtime/host-bridge")
     val socketFile: File = File(socketDir, "bridge.sock")
+    val auditFile: File = auditFileOf(context)
+    val guardFile: File = guardFileOf(context)
 
     @Volatile private var process: Process? = null
     @Volatile private var ready = false
@@ -34,6 +36,8 @@ class HostExecBridge(
             return false
         }
         socketDir.mkdirs()
+        auditFile.parentFile?.mkdirs()
+        ensureDefaultGuardFile(context)
         // 启动前先通过 Unix Socket 通知旧守护优雅退出（利用 SO_PEERCRED，无需二次拉起 su），避免残留孤儿进程
         sendShutdownSignal(bridgeBin)
         socketFile.delete()
@@ -47,6 +51,8 @@ class HostExecBridge(
             "--allow-uid", allowUid.toString(),
             "--exec-uid", effectiveExecUid.toString(),
             "--rootfs", rootfs.canonicalPath,
+            "--audit-file", auditFile.absolutePath,
+            "--guard-file", guardFile.absolutePath,
         )
         if (launcherBin.canExecute()) {
             args += listOf("--rootlaunch", launcherBin.canonicalPath)
@@ -170,5 +176,84 @@ class HostExecBridge(
         const val BRIDGE_LIB = "libhostbridge.so"
         const val GUEST_MOUNT_DIR = "/run/agentbox-host"
         const val GUEST_SOCKET_PATH = "$GUEST_MOUNT_DIR/bridge.sock"
+
+        fun auditFileOf(context: Context): File = File(context.filesDir, "runtime/host-audit.jsonl")
+        fun guardFileOf(context: Context): File = File(context.filesDir, "runtime/host-guard.conf")
+
+        fun ensureDefaultGuardFile(context: Context) {
+            val f = guardFileOf(context)
+            f.parentFile?.mkdirs()
+            if (!f.isFile) {
+                runCatching { f.writeText("enabled=1\n") }
+            }
+        }
+
+        fun readSecurityState(context: Context, limit: Int = 120): Map<String, Any?> {
+            ensureDefaultGuardFile(context)
+            var guardEnabled = true
+            val customRules = mutableListOf<String>()
+            runCatching {
+                guardFileOf(context).readLines().forEach { raw ->
+                    val line = raw.trim()
+                    when {
+                        line == "enabled=0" -> guardEnabled = false
+                        line == "enabled=1" -> guardEnabled = true
+                        line.startsWith("deny=") && line.length > 5 -> customRules += line.substring(5)
+                    }
+                }
+            }
+            val entries = mutableListOf<Map<String, Any?>>()
+            val af = auditFileOf(context)
+            if (af.isFile) {
+                runCatching {
+                    val lines = af.readLines().filter { it.isNotBlank() }
+                    for (line in lines.takeLast(limit).asReversed()) {
+                        runCatching {
+                            val obj = org.json.JSONObject(line)
+                            entries += mapOf(
+                                "ts" to obj.optLong("ts", 0L),
+                                "uid" to obj.optInt("uid", 0),
+                                "execUid" to obj.optInt("execUid", 0),
+                                "exitCode" to obj.optInt("exitCode", 0),
+                                "blocked" to obj.optBoolean("blocked", false),
+                                "rule" to obj.optString("rule", ""),
+                                "cwd" to obj.optString("cwd", "/"),
+                                "cmd" to obj.optString("cmd", ""),
+                            )
+                        }
+                    }
+                }
+            }
+            return mapOf(
+                "guardEnabled" to guardEnabled,
+                "customDenyRules" to customRules,
+                "builtInRules" to listOf(
+                    "rm-critical-path (禁止递归删除 /data /system /sdcard 等核心分区)",
+                    "dd-raw-block (禁止直接覆写 /dev/block 底层块设备)",
+                    "filesystem-format (禁止 mkfs / wipefs / blkdiscard 格式化)",
+                    "dangerous-reboot (禁止 reboot bootloader / recovery / edl / wipe_data)",
+                    "pm-destructive (禁止 pm uninstall 与清理 SystemUI)",
+                ),
+                "entries" to entries,
+            )
+        }
+
+        fun writeGuardConfig(context: Context, enabled: Boolean, customRules: List<String>) {
+            val f = guardFileOf(context)
+            f.parentFile?.mkdirs()
+            val cleaned = customRules.map { it.replace("\r", "").replace("\n", "").trim() }.filter { it.isNotEmpty() }.take(32)
+            val content = buildString {
+                append("enabled=").append(if (enabled) "1" else "0").append('\n')
+                for (r in cleaned) append("deny=").append(r).append('\n')
+            }
+            val tmp = File("${f.absolutePath}.tmp")
+            tmp.writeText(content)
+            check(tmp.renameTo(f)) { "failed to save host guard config" }
+        }
+
+        fun clearAudit(context: Context) {
+            val af = auditFileOf(context)
+            if (af.isFile) runCatching { af.writeText("") }
+        }
     }
 }

@@ -345,7 +345,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         emitStatus()
     }
 
-    fun exportContainer(destPath: String?, onDone: (Map<String, Any?>?, Throwable?) -> Unit) {
+    fun exportContainer(destPath: String?, sanitize: Boolean = false, onDone: (Map<String, Any?>?, Throwable?) -> Unit) {
         worker.execute {
             try {
                 synchronized(this) {
@@ -353,7 +353,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                         throw RuntimeNotStoppedException()
                     }
                 }
-                val result = ContainerArchiveManager.exportToFile(app, installer.rootfs, destPath) { log(it, "system") }
+                val result = ContainerArchiveManager.exportToFile(app, installer.rootfs, destPath, sanitize = sanitize) { log(it, "system") }
                 main.post { onDone(result, null) }
             } catch (e: Throwable) {
                 main.post { onDone(null, e) }

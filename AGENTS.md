@@ -1,5 +1,7 @@
 # AGENTS.md
 
+> **AgentBox 维护入口（优先阅读）**：本仓库为 `XunYi1018/AgentBox`（基于 `ccch1mneyyy/dsh-Go` 的长期独立迭代分支）。任何迭代、上游特性合入与发版前请先阅读 [docs/AGENTBOX_AI_GUIDE.md](docs/AGENTBOX_AI_GUIDE.md)、[docs/ARCHITECTURE_SEAMS.md](docs/ARCHITECTURE_SEAMS.md) 与 [docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md)。以下保留上游原始开发约定供合入上游特性时参考。
+
 dsh-Go：Flutter UI + Dart 客户端 + 补丁 DSH 引擎；Android(PRoot/Kotlin) · iOS(NodeMobile/Swift) · 鸿蒙(Node/ArkTS)。
 **入口**：架构 [`docs/architecture.md`](docs/architecture.md) · 检查 [`CONTRIBUTING.md`](CONTRIBUTING.md) · 平台 [`app/ios/README.md`](app/ios/README.md) / [`app/ohos/README.md`](app/ohos/README.md)。
 

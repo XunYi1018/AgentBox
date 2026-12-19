@@ -1,0 +1,488 @@
+/// AgentBox 扩展运维与增强能力客户端 API（对应 agentbox-ops.js）：
+/// - 便携配置快照导出/导入（脱敏 / AES-256-GCM 加密）
+/// - 容器进程 RSS/CPU 看板 + 一键休眠空闲 Agent
+/// - Antigravity Remote Control 按需托管隧道
+/// - MCP 一键健康探活与延迟/工具数体检
+/// - 内置 CLI 统一版本与更新中心（含 agy 锁版与 .old 回滚）
+library;
+
+import 'carrier.dart';
+import 'connection.dart';
+import 'ecosystem_api.dart' show ecosystemApiPrefix;
+import 'errors.dart';
+import 'json.dart';
+import 'session_api.dart';
+
+class PortableProfileExportResult {
+  const PortableProfileExportResult({
+    required this.path,
+    required this.bytes,
+    required this.fileCount,
+    required this.encrypted,
+    required this.sanitized,
+  });
+
+  final String path;
+  final int bytes;
+  final int fileCount;
+  final bool encrypted;
+  final bool sanitized;
+
+  factory PortableProfileExportResult.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return PortableProfileExportResult(
+      path: asString(m['path']) ?? '',
+      bytes: (m['bytes'] is num) ? (m['bytes']! as num).toInt() : 0,
+      fileCount: (m['fileCount'] is num) ? (m['fileCount']! as num).toInt() : 0,
+      encrypted: m['encrypted'] == true,
+      sanitized: m['sanitized'] == true,
+    );
+  }
+}
+
+class PortableProfileImportResult {
+  const PortableProfileImportResult({
+    required this.restoredCount,
+    required this.backedUpCount,
+    this.backupDir = '',
+    this.synced = const [],
+  });
+
+  final int restoredCount;
+  final int backedUpCount;
+  final String backupDir;
+  final List<String> synced;
+
+  factory PortableProfileImportResult.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return PortableProfileImportResult(
+      restoredCount: (m['restoredCount'] is num) ? (m['restoredCount']! as num).toInt() : 0,
+      backedUpCount: (m['backedUpCount'] is num) ? (m['backedUpCount']! as num).toInt() : 0,
+      backupDir: asString(m['backupDir']) ?? '',
+      synced: [for (final s in asListOrEmpty(m['synced'])) s.toString()],
+    );
+  }
+}
+
+class ContainerProcessItem {
+  const ContainerProcessItem({
+    required this.pid,
+    required this.name,
+    required this.label,
+    required this.category,
+    required this.rssMb,
+    required this.threads,
+    required this.cpuSec,
+    required this.ageSec,
+    this.cmdline = '',
+  });
+
+  final int pid;
+  final String name;
+  final String label;
+  final String category;
+  final double rssMb;
+  final int threads;
+  final double cpuSec;
+  final int ageSec;
+  final String cmdline;
+
+  factory ContainerProcessItem.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return ContainerProcessItem(
+      pid: (m['pid'] is num) ? (m['pid']! as num).toInt() : 0,
+      name: asString(m['name']) ?? '',
+      label: asString(m['label']) ?? '',
+      category: asString(m['category']) ?? 'other',
+      rssMb: (m['rssMb'] is num) ? (m['rssMb']! as num).toDouble() : 0.0,
+      threads: (m['threads'] is num) ? (m['threads']! as num).toInt() : 1,
+      cpuSec: (m['cpuSec'] is num) ? (m['cpuSec']! as num).toDouble() : 0.0,
+      ageSec: (m['ageSec'] is num) ? (m['ageSec']! as num).toInt() : 0,
+      cmdline: asString(m['cmdline']) ?? '',
+    );
+  }
+}
+
+class ContainerProcessSnapshot {
+  const ContainerProcessSnapshot({
+    required this.totalRssMb,
+    required this.hostRssMb,
+    required this.agentsRssMb,
+    required this.processCount,
+    required this.idleSessionCount,
+    required this.activeSessionCount,
+    required this.processes,
+  });
+
+  final double totalRssMb;
+  final double hostRssMb;
+  final double agentsRssMb;
+  final int processCount;
+  final int idleSessionCount;
+  final int activeSessionCount;
+  final List<ContainerProcessItem> processes;
+
+  factory ContainerProcessSnapshot.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return ContainerProcessSnapshot(
+      totalRssMb: (m['totalRssMb'] is num) ? (m['totalRssMb']! as num).toDouble() : 0.0,
+      hostRssMb: (m['hostRssMb'] is num) ? (m['hostRssMb']! as num).toDouble() : 0.0,
+      agentsRssMb: (m['agentsRssMb'] is num) ? (m['agentsRssMb']! as num).toDouble() : 0.0,
+      processCount: (m['processCount'] is num) ? (m['processCount']! as num).toInt() : 0,
+      idleSessionCount: (m['idleSessionCount'] is num) ? (m['idleSessionCount']! as num).toInt() : 0,
+      activeSessionCount: (m['activeSessionCount'] is num) ? (m['activeSessionCount']! as num).toInt() : 0,
+      processes: [for (final p in asListOrEmpty(m['processes'])) ContainerProcessItem.fromJson(p)],
+    );
+  }
+}
+
+class SleepIdleResult {
+  const SleepIdleResult({
+    required this.closedSessions,
+    required this.beforeRssMb,
+    required this.afterRssMb,
+    required this.freedMb,
+    required this.snapshot,
+  });
+
+  final int closedSessions;
+  final double beforeRssMb;
+  final double afterRssMb;
+  final double freedMb;
+  final ContainerProcessSnapshot snapshot;
+
+  factory SleepIdleResult.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return SleepIdleResult(
+      closedSessions: (m['closedSessions'] is num) ? (m['closedSessions']! as num).toInt() : 0,
+      beforeRssMb: (m['beforeRssMb'] is num) ? (m['beforeRssMb']! as num).toDouble() : 0.0,
+      afterRssMb: (m['afterRssMb'] is num) ? (m['afterRssMb']! as num).toDouble() : 0.0,
+      freedMb: (m['freedMb'] is num) ? (m['freedMb']! as num).toDouble() : 0.0,
+      snapshot: ContainerProcessSnapshot.fromJson(m['snapshot']),
+    );
+  }
+}
+
+class RemoteControlStatus {
+  const RemoteControlStatus({
+    required this.installed,
+    required this.running,
+    required this.pid,
+    required this.rssMb,
+    required this.startedAt,
+    required this.oomProtected,
+    required this.dangerouslySkipPermissions,
+    required this.connectionState,
+    this.lastLine = '',
+    this.tail = const [],
+    this.logFile = '',
+    this.webUrl = 'https://antigravity.google.com',
+    this.rootMode = false,
+  });
+
+  final bool installed;
+  final bool running;
+  final int pid;
+  final double rssMb;
+  final int startedAt;
+  final bool oomProtected;
+  final bool dangerouslySkipPermissions;
+  final String connectionState; // stopped | connecting | connected | reconnecting | auth-required
+  final String lastLine;
+  final List<String> tail;
+  final String logFile;
+  final String webUrl;
+  final bool rootMode;
+
+  factory RemoteControlStatus.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return RemoteControlStatus(
+      installed: m['installed'] == true,
+      running: m['running'] == true,
+      pid: (m['pid'] is num) ? (m['pid']! as num).toInt() : 0,
+      rssMb: (m['rssMb'] is num) ? (m['rssMb']! as num).toDouble() : 0.0,
+      startedAt: (m['startedAt'] is num) ? (m['startedAt']! as num).toInt() : 0,
+      oomProtected: m['oomProtected'] == true,
+      dangerouslySkipPermissions: m['dangerouslySkipPermissions'] != false,
+      connectionState: asString(m['connectionState']) ?? 'stopped',
+      lastLine: asString(m['lastLine']) ?? '',
+      tail: [for (final l in asListOrEmpty(m['tail'])) l.toString()],
+      logFile: asString(m['logFile']) ?? '',
+      webUrl: asString(m['webUrl']) ?? 'https://antigravity.google.com',
+      rootMode: m['rootMode'] == true,
+    );
+  }
+}
+
+class McpHealthEntry {
+  const McpHealthEntry({
+    required this.name,
+    required this.ok,
+    required this.latencyMs,
+    required this.toolsCount,
+    required this.statusText,
+    this.detail = '',
+    this.error = '',
+  });
+
+  final String name;
+  final bool ok;
+  final int latencyMs;
+  final int toolsCount;
+  final String statusText;
+  final String detail;
+  final String error;
+
+  factory McpHealthEntry.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return McpHealthEntry(
+      name: asString(m['name']) ?? '',
+      ok: m['ok'] == true,
+      latencyMs: (m['latencyMs'] is num) ? (m['latencyMs']! as num).toInt() : 0,
+      toolsCount: (m['toolsCount'] is num) ? (m['toolsCount']! as num).toInt() : 0,
+      statusText: asString(m['statusText']) ?? '',
+      detail: asString(m['detail']) ?? '',
+      error: asString(m['error']) ?? '',
+    );
+  }
+}
+
+class McpHealthReport {
+  const McpHealthReport({required this.checkedAt, required this.count, required this.results});
+
+  final int checkedAt;
+  final int count;
+  final Map<String, McpHealthEntry> results;
+
+  factory McpHealthReport.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    final rawResults = asMapOrEmpty(m['results']);
+    return McpHealthReport(
+      checkedAt: (m['checkedAt'] is num) ? (m['checkedAt']! as num).toInt() : 0,
+      count: (m['count'] is num) ? (m['count']! as num).toInt() : rawResults.length,
+      results: {for (final e in rawResults.entries) e.key: McpHealthEntry.fromJson(e.value)},
+    );
+  }
+}
+
+class ManagedCliItem {
+  const ManagedCliItem({
+    required this.id,
+    required this.label,
+    required this.bin,
+    required this.installed,
+    this.path,
+    this.currentVersion,
+    this.latestVersion,
+    this.updateAvailable = false,
+    this.rollbackAvailable = false,
+    this.rollbackVersion,
+  });
+
+  final String id;
+  final String label;
+  final String bin;
+  final bool installed;
+  final String? path;
+  final String? currentVersion;
+  final String? latestVersion;
+  final bool updateAvailable;
+  final bool rollbackAvailable;
+  final String? rollbackVersion;
+
+  factory ManagedCliItem.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return ManagedCliItem(
+      id: asString(m['id']) ?? '',
+      label: asString(m['label']) ?? '',
+      bin: asString(m['bin']) ?? '',
+      installed: m['installed'] == true,
+      path: asString(m['path']),
+      currentVersion: asString(m['currentVersion']),
+      latestVersion: asString(m['latestVersion']),
+      updateAvailable: m['updateAvailable'] == true,
+      rollbackAvailable: m['rollbackAvailable'] == true,
+      rollbackVersion: asString(m['rollbackVersion']),
+    );
+  }
+}
+
+class CliCenterSnapshot {
+  const CliCenterSnapshot({
+    required this.checkedLatest,
+    required this.agyAutoUpdateDisabled,
+    required this.agyRollbackAvailable,
+    this.agyRollbackVersion,
+    required this.items,
+  });
+
+  final bool checkedLatest;
+  final bool agyAutoUpdateDisabled;
+  final bool agyRollbackAvailable;
+  final String? agyRollbackVersion;
+  final List<ManagedCliItem> items;
+
+  factory CliCenterSnapshot.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return CliCenterSnapshot(
+      checkedLatest: m['checkedLatest'] == true,
+      agyAutoUpdateDisabled: m['agyAutoUpdateDisabled'] == true,
+      agyRollbackAvailable: m['agyRollbackAvailable'] == true,
+      agyRollbackVersion: asString(m['agyRollbackVersion']),
+      items: [for (final item in asListOrEmpty(m['items'])) ManagedCliItem.fromJson(item)],
+    );
+  }
+}
+
+extension AgentBoxOpsApi on DshClient {
+  Future<DshConnection> _opsConnection() async {
+    if (await agentHost?.call() case final host?) return host;
+    final carrier = this.carrier;
+    if (carrier is DshHttpCarrier) return carrier.connection;
+    throw const DshRemoteException('agentbox-ops/unsupported', '当前主机不支持 AgentBox 运维扩展接口');
+  }
+
+  Map<String, Object?> _decodeOps(String path, DshHttpResponse res) {
+    final decoded = tryDecodeJson(res.text);
+    final map = asMapOrEmpty(decoded);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      final err = asMapOrEmpty(map['error']);
+      throw DshRemoteException(
+        asString(err['code']) ?? 'agentbox-ops/http-${res.statusCode}',
+        asString(err['message']) ?? '请求失败 ($path: HTTP ${res.statusCode})',
+      );
+    }
+    return map;
+  }
+
+  // 1. 便携配置快照
+  Future<PortableProfileExportResult> exportPortableProfile({
+    bool sanitize = true,
+    String passphrase = '',
+    String destPath = '',
+  }) async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/profile/export',
+      {'sanitize': sanitize, 'passphrase': passphrase, 'destPath': destPath},
+      timeout: const Duration(seconds: 30),
+    );
+    return PortableProfileExportResult.fromJson(_decodeOps('/profile/export', res));
+  }
+
+  Future<PortableProfileImportResult> importPortableProfile({
+    required String path,
+    String passphrase = '',
+  }) async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/profile/import',
+      {'path': path, 'passphrase': passphrase},
+      timeout: const Duration(seconds: 30),
+    );
+    return PortableProfileImportResult.fromJson(_decodeOps('/profile/import', res));
+  }
+
+  // 2. 容器进程与内存休眠
+  Future<ContainerProcessSnapshot> listContainerProcesses() async {
+    final conn = await _opsConnection();
+    final res = await conn.get('$ecosystemApiPrefix/runtime/processes', timeout: const Duration(seconds: 15));
+    return ContainerProcessSnapshot.fromJson(_decodeOps('/runtime/processes', res));
+  }
+
+  Future<SleepIdleResult> sleepIdleAgents() async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson('$ecosystemApiPrefix/runtime/sleep-idle', const {}, timeout: const Duration(seconds: 25));
+    return SleepIdleResult.fromJson(_decodeOps('/runtime/sleep-idle', res));
+  }
+
+  // 3. Antigravity Remote Control 托管
+  Future<RemoteControlStatus> remoteControlStatus() async {
+    final conn = await _opsConnection();
+    final res = await conn.get('$ecosystemApiPrefix/remote-control/status', timeout: const Duration(seconds: 15));
+    return RemoteControlStatus.fromJson(_decodeOps('/remote-control/status', res));
+  }
+
+  Future<RemoteControlStatus> startRemoteControl({
+    bool dangerouslySkipPermissions = true,
+    bool protectOom = true,
+  }) async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/remote-control/start',
+      {'dangerouslySkipPermissions': dangerouslySkipPermissions, 'protectOom': protectOom},
+      timeout: const Duration(seconds: 25),
+    );
+    return RemoteControlStatus.fromJson(_decodeOps('/remote-control/start', res));
+  }
+
+  Future<RemoteControlStatus> stopRemoteControl() async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson('$ecosystemApiPrefix/remote-control/stop', const {}, timeout: const Duration(seconds: 15));
+    return RemoteControlStatus.fromJson(_decodeOps('/remote-control/stop', res));
+  }
+
+  // 4. MCP 健康探活
+  Future<McpHealthReport> checkMcpHealth({String name = ''}) async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/mcp/health',
+      {'name': name},
+      timeout: const Duration(seconds: 35),
+    );
+    return McpHealthReport.fromJson(_decodeOps('/mcp/health', res));
+  }
+
+  // 6. CLI 统一版本与更新中心
+  Future<CliCenterSnapshot> cliCenterStatus({bool checkLatest = false}) async {
+    final conn = await _opsConnection();
+    final res = await conn.get(
+      '$ecosystemApiPrefix/cli/status${checkLatest ? '?checkLatest=1' : ''}',
+      timeout: const Duration(seconds: 25),
+    );
+    return CliCenterSnapshot.fromJson(_decodeOps('/cli/status', res));
+  }
+
+  Future<CliCenterSnapshot> setAgyAutoUpdateLock(bool disabled) async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/cli/lock',
+      {'agyAutoUpdateDisabled': disabled},
+      timeout: const Duration(seconds: 15),
+    );
+    return CliCenterSnapshot.fromJson(_decodeOps('/cli/lock', res));
+  }
+
+  Future<({bool ok, CliCenterSnapshot status, List<String> tail})> updateManagedCli(String agent) async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/cli/update',
+      {'agent': agent},
+      timeout: const Duration(minutes: 6),
+    );
+    final map = _decodeOps('/cli/update', res);
+    final tail = <String>[];
+    for (final item in asListOrEmpty(map['results'])) {
+      final rm = asMapOrEmpty(item);
+      for (final line in asListOrEmpty(rm['tail'])) {
+        tail.add(line.toString());
+      }
+    }
+    return (
+      ok: map['ok'] == true,
+      status: CliCenterSnapshot.fromJson(map['status']),
+      tail: tail,
+    );
+  }
+
+  Future<CliCenterSnapshot> rollbackAgyCli() async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/cli/rollback',
+      {'agent': 'acp:agy'},
+      timeout: const Duration(seconds: 25),
+    );
+    final map = _decodeOps('/cli/rollback', res);
+    return CliCenterSnapshot.fromJson(map['status']);
+  }
+}

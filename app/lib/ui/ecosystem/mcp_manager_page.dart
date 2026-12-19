@@ -32,8 +32,10 @@ class _McpManagerPageState extends ConsumerState<McpManagerPage> {
   final _searchCtrl = TextEditingController();
   String _query = '';
   EcosystemMcpSnapshot? _snapshot;
+  Map<String, McpHealthEntry> _health = const {};
   bool _loading = true;
   bool _busy = false;
+  bool _checkingHealth = false;
   String? _error;
 
   static const _agentOptions = [
@@ -161,6 +163,37 @@ class _McpManagerPageState extends ConsumerState<McpManagerPage> {
       if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('同步失败：$err')));
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _checkHealth({String name = ''}) async {
+    final conn = ref.read(activeConnectionProvider).value;
+    if (conn == null || _checkingHealth) return;
+    setState(() => _checkingHealth = true);
+    try {
+      final report = await conn.client.checkMcpHealth(name: name);
+      if (!mounted) return;
+      Feel.finished();
+      setState(() {
+        _health = name.isEmpty ? report.results : {..._health, ...report.results};
+      });
+      final okCount = report.results.values.where((r) => r.ok).length;
+      final failCount = report.results.length - okCount;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            name.isEmpty
+                ? 'MCP 体检完成：$okCount 个正常${failCount > 0 ? "，$failCount 个异常" : ""}'
+                : (report.results[name]?.ok == true
+                    ? '$name 连通正常（${report.results[name]!.statusText}）'
+                    : '$name 探测异常：${report.results[name]?.error ?? "不可达"}'),
+          ),
+        ),
+      );
+    } on Object catch (err) {
+      if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('健康体检失败：$err')));
+    } finally {
+      if (mounted) setState(() => _checkingHealth = false);
     }
   }
 
@@ -476,6 +509,12 @@ class _McpManagerPageState extends ConsumerState<McpManagerPage> {
       ),
       actions: [
         GlassIconButton(
+          key: const ValueKey('mcp-health'),
+          icon: AppIcons.diagnostics,
+          tooltip: '一键健康体检（延迟与工具数）',
+          onPressed: _busy || _checkingHealth ? null : () => unawaited(_checkHealth()),
+        ),
+        GlassIconButton(
           key: const ValueKey('mcp-sync'),
           icon: AppIcons.swap,
           tooltip: '同步到所有已安装 Agent',
@@ -573,7 +612,7 @@ class _McpManagerPageState extends ConsumerState<McpManagerPage> {
             ),
           ),
         ],
-        if (_busy)
+        if (_busy || _checkingHealth)
           const SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -678,6 +717,22 @@ class _McpManagerPageState extends ConsumerState<McpManagerPage> {
                               _McpChip(label: server.transport.toUpperCase()),
                               _McpChip(label: _agentsLabel(server.agents)),
                               if (server.toolsCount > 0) _McpChip(label: '${server.toolsCount} 工具'),
+                              if (_health[server.name] case final h?)
+                                _McpChip(
+                                  label: h.ok ? h.statusText : '${h.statusText}${h.error.isNotEmpty ? " · ${h.error}" : ""}',
+                                  accent: h.ok,
+                                  danger: !h.ok,
+                                ),
+                              if (server.origin != 'plugin')
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                                  ),
+                                  onPressed: _checkingHealth ? null : () => unawaited(_checkHealth(name: server.name)),
+                                  icon: const Icon(AppIcons.diagnostics, size: 15),
+                                  label: const Text('测活'),
+                                ),
                               if (server.origin != 'plugin')
                                 FilterChip(
                                   visualDensity: VisualDensity.compact,
@@ -722,24 +777,30 @@ class _McpManagerPageState extends ConsumerState<McpManagerPage> {
 }
 
 class _McpChip extends StatelessWidget {
-  const _McpChip({required this.label, this.accent = false});
+  const _McpChip({required this.label, this.accent = false, this.danger = false});
 
   final String label;
   final bool accent;
+  final bool danger;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final colors = DshColors.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: accent ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+        color: danger
+            ? colors.danger.withValues(alpha: 0.14)
+            : (accent ? scheme.primaryContainer : scheme.surfaceContainerHighest),
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
         label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: accent ? scheme.onPrimaryContainer : null,
+          color: danger ? colors.danger : (accent ? scheme.onPrimaryContainer : null),
         ),
       ),
     );

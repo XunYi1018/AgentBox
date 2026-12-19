@@ -331,9 +331,30 @@ class RuntimePlugin :
                     result.error("runtime_not_stopped", error.message, null)
                 }
             }
-            "exportContainer" -> ensureController().exportContainer(call.argument<String>("destPath")) { info, error ->
+            "exportContainer" -> ensureController().exportContainer(
+                call.argument<String>("destPath"),
+                sanitize = call.argument<Boolean>("sanitize") == true,
+            ) { info, error ->
                 if (error == null) result.success(info)
                 else result.error(runtimeErrorCode(error, "export_failed"), error.message, null)
+            }
+            "getHostSecurityState" -> {
+                val limit = (call.argument<Int>("limit") ?: 120).coerceIn(10, 300)
+                Thread({
+                    val data = HostExecBridge.readSecurityState(appContext, limit)
+                    main.post { result.success(data) }
+                }, "agentbox-host-audit").apply { isDaemon = true; start() }
+            }
+            "setHostGuard" -> {
+                val enabled = call.argument<Boolean>("enabled") != false
+                val rules = (call.argument<List<*>>("customDenyRules") ?: emptyList<Any>()).mapNotNull { it?.toString() }
+                runCatching { HostExecBridge.writeGuardConfig(appContext, enabled, rules) }
+                    .onSuccess { result.success(HostExecBridge.readSecurityState(appContext)) }
+                    .onFailure { result.error("guard_write_failed", it.message, null) }
+            }
+            "clearHostAudit" -> {
+                HostExecBridge.clearAudit(appContext)
+                result.success(HostExecBridge.readSecurityState(appContext))
             }
             "importRootfs" -> {
                 val source = call.argument<String>("source") ?: call.argument<String>("srcPath")

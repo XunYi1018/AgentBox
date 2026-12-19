@@ -43,6 +43,7 @@ import '../common/app_sheet.dart';
 import '../common/list_page_row.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/status_chip.dart';
+import '../ecosystem/agentbox_ops_sheets.dart';
 import '../features/feature_widgets.dart';
 import '../hive/hive_entry.dart';
 import '../providers/provider_widgets.dart' show FormSmallButton, ProviderDot;
@@ -351,6 +352,13 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               onTap: () => push(ModelChannelsPage.route()),
             ),
             const StartupAgentRow(),
+            ListPageRow(
+              key: const ValueKey('agents-cli-center'),
+              leading: const AgentMark.icon(AppIcons.checkUpdate),
+              title: 'CLI 统一版本与锁版中心',
+              subtitle: '批量检查/升级 agy / mcode / dsh / pi，控制 Antigravity 自动更新锁版与回滚',
+              onTap: () => unawaited(showCliUpdateCenterSheet(context, ref)),
+            ),
           ],
         ),
         const SizedBox(height: 24),

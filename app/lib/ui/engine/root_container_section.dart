@@ -11,6 +11,7 @@ import '../../runtime/runtime_state.dart';
 import '../../state/android_features.dart';
 import '../../state/engine_control.dart';
 import '../common/app_dialog.dart';
+import '../ecosystem/agentbox_ops_sheets.dart';
 import '../remote/agents_page.dart';
 import '../settings/privileged_grant_card.dart';
 import '../settings/settings_widgets.dart';
@@ -191,33 +192,51 @@ class _RootContainerSectionState extends ConsumerState<RootContainerSection> {
 
   Future<void> _exportContainer() async {
     if (_busy) return;
+    var sanitize = true;
     final ok = await showAppDialog<bool>(
       context: context,
-      builder: (dialog) => AlertDialog(
-        title: const Text('导出容器备份'),
-        content: const Text(
-          '将把当前 Linux 容器（含已安装的 Agent、工作区和 apt 软件）打包为 .tar.gz 备份文件。\n'
-          '导出期间容器会保持静默读写，建议先停止正在执行的任务。',
+      builder: (dialog) => StatefulBuilder(
+        builder: (dialog, setDialogState) => AlertDialog(
+          title: const Text('导出容器备份'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '将把当前 Linux 容器（含已安装的 Agent、工作区和 apt 软件）打包为 .tar.gz 备份文件。\n'
+                '需先停止容器再执行导出。',
+              ),
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: sanitize,
+                title: const Text('脱敏导出（推荐）'),
+                subtitle: const Text('排除 OAuth 登录凭据、.env、MCP 密钥与 apt/npm 缓存'),
+                onChanged: (v) => setDialogState(() => sanitize = v ?? true),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('开始导出')),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('开始导出')),
-        ],
       ),
     );
     if (ok != true || !mounted) return;
     setState(() => _busy = true);
     _snack('正在打包容器备份，请稍候…');
     try {
-      final result = await ref.read(localRuntimeProvider.notifier).exportContainer();
+      final result = await ref.read(localRuntimeProvider.notifier).exportContainer(sanitize: sanitize);
       if (!mounted) return;
       Feel.finished();
       final mb = (result.bytes / (1024 * 1024)).toStringAsFixed(1);
+      final modeLabel = result.sanitized ? '已脱敏（不含登录凭据与缓存）' : '完整快照（含本地登录凭据，请妥善保管）';
       await showAppDialog<void>(
         context: context,
         builder: (dialog) => AlertDialog(
           title: const Text('容器备份已完成'),
-          content: SelectableText('文件大小：$mb MB\n保存路径：\n${result.path}'),
+          content: SelectableText('导出模式：$modeLabel\n文件大小：$mb MB\n保存路径：\n${result.path}'),
           actions: [
             TextButton(
               onPressed: () {
@@ -324,8 +343,29 @@ class _RootContainerSectionState extends ConsumerState<RootContainerSection> {
                 key: const ValueKey('engine-open-agents'),
                 icon: AppIcons.configure,
                 title: '管理容器内 Agent',
-                subtitle: '自由安装、检查更新、切换版本或卸载 DSH / MiniMax Code / Claude / Codex 等',
+                subtitle: '自由安装、检查更新、切换版本或卸载 Antigravity / MiniMax Code / DSH / Pi 等',
                 onTap: () => Navigator.of(context).push(AgentsPage.route()),
+              ),
+              SettingsTile(
+                key: const ValueKey('engine-process-monitor'),
+                icon: AppIcons.engine,
+                title: '进程内存看板与一键休眠',
+                subtitle: '实时查看各 Agent 内存/CPU 占用，一键回收空闲会话释放内存',
+                onTap: () => unawaited(showContainerMonitorSheet(context, ref)),
+              ),
+              SettingsTile(
+                key: const ValueKey('engine-remote-control'),
+                icon: AppIcons.cloud,
+                title: 'Antigravity Remote Control 隧道',
+                subtitle: '按需启停云端远程控制守护（支持 Root OOM 加固与网页直连）',
+                onTap: () => unawaited(showRemoteControlSheet(context, ref)),
+              ),
+              SettingsTile(
+                key: const ValueKey('engine-cli-center'),
+                icon: AppIcons.checkUpdate,
+                title: 'CLI 版本与锁版更新中心',
+                subtitle: '一键批量更新全部 Agent CLI、锁定 Antigravity 自动更新或回滚旧版',
+                onTap: () => unawaited(showCliUpdateCenterSheet(context, ref)),
               ),
             ],
           ),
@@ -378,6 +418,13 @@ class _RootContainerSectionState extends ConsumerState<RootContainerSection> {
                     ? null
                     : () => unawaited(_pickHostExecUid(status.hostExecUid)),
               ),
+              SettingsTile(
+                key: const ValueKey('engine-host-security'),
+                icon: AppIcons.verified,
+                title: '宿主安全护栏与审计日志',
+                subtitle: '拦截 rm -rf /data / dd / pm uninstall 等高危命令并审计全部调用（chroot 外部隔离）',
+                onTap: () => unawaited(showHostSecuritySheet(context, ref)),
+              ),
             ],
           ),
         if (isAndroid) const PrivilegedGrantCard(),
@@ -386,11 +433,19 @@ class _RootContainerSectionState extends ConsumerState<RootContainerSection> {
             title: '容器镜像管理',
             footer: const Text('升级 AgentBox App 仅原子替换 /opt/agent-host 引擎层，你在 /usr/local、/root 及 apt 中安装的软件均永久保留。'),
             children: [
+              if (running)
+                SettingsTile(
+                  key: const ValueKey('engine-portable-profile'),
+                  icon: AppIcons.shareConfig,
+                  title: '便携配置快照（跨设备漫游）',
+                  subtitle: '导出/导入全 Agent Skills、MCP 与规则配置，支持脱敏或 AES-256-GCM 加密',
+                  onTap: () => unawaited(showPortableProfileSheet(context, ref)),
+                ),
               SettingsTile(
                 key: const ValueKey('engine-export-container'),
                 icon: AppIcons.save,
                 title: '导出容器备份 (.tar.gz)',
-                subtitle: '完整打包当前容器文件系统与所有已装 Agent',
+                subtitle: '完整打包当前容器文件系统与所有已装 Agent（支持勾选脱敏排除凭据）',
                 value: _busy ? const Text('处理中…') : null,
                 onTap: _busy ? null : () => unawaited(_exportContainer()),
               ),

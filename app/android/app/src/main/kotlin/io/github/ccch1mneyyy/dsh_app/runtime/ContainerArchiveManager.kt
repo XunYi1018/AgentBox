@@ -26,11 +26,44 @@ import java.util.zip.GZIPOutputStream
 object ContainerArchiveManager {
     private val EXCLUDED_TOP = setOf("proc", "sys", "dev", "tmp", "run", "sdcard", "storage")
 
+    /** 脱敏导出时排除的 OAuth 凭据、密钥、环境变量与大体积缓存路径前缀（相对于 rootfs）。 */
+    private val SANITIZE_EXCLUDED_PREFIXES = listOf(
+        "root/.dsh/.env",
+        "root/.dsh/auth",
+        "root/.gemini/oauth",
+        "root/.gemini/google_accounts",
+        "root/.gemini/antigravity-cli/auth",
+        "root/.gemini/antigravity-cli/oauth",
+        "root/.gemini/antigravity-cli/credentials",
+        "root/.gemini/antigravity-cli/tokens",
+        "root/.gemini/antigravity-cli/log",
+        "root/.minimax/auth",
+        "root/.minimax/v2/sqlite",
+        "root/.pi/agent/auth.json",
+        "root/.claude/.credentials",
+        "root/.codex/auth.json",
+        "root/.dsh-go/agents/mcp-servers.json",
+        "root/.gemini/config/mcp_config.json",
+        "root/.npm",
+        "root/.cache",
+        "var/cache/apt",
+        "var/lib/apt/lists",
+        "var/log",
+    )
+
+    private fun isSanitizedExcluded(rel: String): Boolean {
+        val norm = rel.trimStart('/')
+        return SANITIZE_EXCLUDED_PREFIXES.any { prefix ->
+            norm == prefix || norm.startsWith("$prefix/") || norm.startsWith("$prefix.")
+        }
+    }
+
     /** 将整个容器 rootfs 导出为标准 POSIX USTAR .tar.gz 备份文件（默认写入 Download/AgentBox/）。 */
     fun exportToFile(
         context: Context,
         rootfs: File,
         destPath: String? = null,
+        sanitize: Boolean = false,
         onLog: (String) -> Unit = {},
     ): Map<String, Any?> {
         check(rootfs.isDirectory) { "container rootfs does not exist" }
@@ -40,15 +73,16 @@ object ContainerArchiveManager {
             val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val dir = File(downloads, "AgentBox").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-            File(dir, "agentbox-container-$stamp.tar.gz")
+            val suffix = if (sanitize) "-sanitized" else ""
+            File(dir, "agentbox-container-$stamp$suffix.tar.gz")
         }
-        onLog("[agentbox] exporting container to ${target.absolutePath}")
+        onLog("[agentbox] exporting container (sanitize=$sanitize) to ${target.absolutePath}")
         var entries = 0
         val part = File("${target.absolutePath}.part")
         try {
             FileOutputStream(part).use { fos ->
                 GZIPOutputStream(BufferedOutputStream(fos, 1 shl 16)).use { gz ->
-                    entries = writeTarTree(rootfs, "", gz)
+                    entries = writeTarTree(rootfs, "", gz, sanitize)
                     gz.write(ByteArray(1024)) // tar EOF 两个 512B 零块
                 }
             }
@@ -63,6 +97,7 @@ object ContainerArchiveManager {
             "path" to target.absolutePath,
             "bytes" to target.length(),
             "entries" to entries,
+            "sanitized" to sanitize,
         )
     }
 
@@ -127,12 +162,13 @@ object ContainerArchiveManager {
         return mapOf("ok" to true, "version" to manifest.runtimeVersion)
     }
 
-    private fun writeTarTree(dir: File, prefix: String, out: OutputStream): Int {
+    private fun writeTarTree(dir: File, prefix: String, out: OutputStream, sanitize: Boolean): Int {
         var count = 0
         val children = dir.listFiles()?.sortedBy { it.name } ?: return 0
         for (child in children) {
             val rel = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
             if (prefix.isEmpty() && child.name in EXCLUDED_TOP) continue
+            if (sanitize && isSanitizedExcluded(rel)) continue
             val st = try { Os.lstat(child.path) } catch (_: Exception) { continue }
             val mode = st.st_mode and 0x0FFF
             when {
@@ -144,7 +180,7 @@ object ContainerArchiveManager {
                 OsConstants.S_ISDIR(st.st_mode) -> {
                     writeTarHeader(out, "$rel/", mode, 0L, st.st_mtime, '5'.code.toByte(), "")
                     count++
-                    count += writeTarTree(child, rel, out)
+                    count += writeTarTree(child, rel, out, sanitize)
                 }
                 OsConstants.S_ISREG(st.st_mode) -> {
                     val size = st.st_size

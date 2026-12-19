@@ -336,6 +336,14 @@ build_host_layer() {
   cp "$guest_bin/pty-helper" "$stage/opt/agentbox/bin/pty-helper"
   chmod 0755 "$stage/opt/agentbox/bin/host-exec" "$stage/opt/agentbox/bin/pty-helper"
 
+  # 同步刷新自研原生 jniLibs（librootlaunch.so / libhostbridge.so），确保 --host-only 构建也携带最新安全补丁
+  local native_jni="$HERE/out-native/jniLibs/$ABI"
+  if [[ -f "$native_jni/librootlaunch.so" && -f "$native_jni/libhostbridge.so" ]]; then
+    cp "$native_jni/librootlaunch.so" "$JNI/librootlaunch.so"
+    cp "$native_jni/libhostbridge.so" "$JNI/libhostbridge.so"
+    chmod 0755 "$JNI/librootlaunch.so" "$JNI/libhostbridge.so"
+  fi
+
   # 启动引导脚本：记录 PID 并启动纯 agent-host 服务（默认 127.0.0.1，端口由参数传入）
   cat > "$stage/opt/agent-host/boot.sh" <<'EOF'
 #!/bin/sh

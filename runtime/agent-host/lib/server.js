@@ -15,6 +15,8 @@ import { dshMcpServers } from './agents/dsh-ask.js';
 import { combineMcpServers, phoneMcpServers } from './agents/phone-mcp.js';
 import { AGENTS_CHANNEL_PATH, createAgentRoutes } from './agents/routes.js';
 import { createCompatLlmRoutes } from './compat-llm.js';
+import { runAgentBoxMigrations } from './agentbox-migrations.js';
+import { createAgentBoxOpsRoutes } from './agentbox-ops.js';
 import { createAgentBoxMcpProvider, createEcosystemRoutes, wrapBuiltinMcpProvider } from './ecosystem.js';
 import { createTerminalRoutes, TERMINAL_WS_PATH } from './terminal.js';
 
@@ -67,6 +69,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
       return cookie.startsWith(`${COOKIE}=`) && matches(cookie.slice(COOKIE.length + 1));
     });
   const diagnosticLog = createDiagnosticLog(dataRoot, logger);
+  await runAgentBoxMigrations(dataRoot, { appVersion: VERSION, logger: diagnosticLog });
   const cliEnv = new CliEnvironmentManager();
   const mcpServers = combineMcpServers(
     wrapBuiltinMcpProvider(dataRoot, dshMcpServers),
@@ -78,6 +81,14 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
   const compatRoutes = createCompatLlmRoutes({ getHub: () => hub, send, readJson, error });
   const ecosystemRoutes = createEcosystemRoutes({
     dataRoot,
+    send,
+    readJson,
+    error,
+    resolveEnv: () => cliEnv.resolve().then(r => r?.env ?? process.env),
+  });
+  const opsRoutes = createAgentBoxOpsRoutes({
+    dataRoot,
+    getHub: () => hub,
     send,
     readJson,
     error,
@@ -121,7 +132,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
       send(res, 200, {
         name: 'dsh-go-agent-host',
         version: VERSION,
-        features: { terminal: true, packageManager: true, phoneMcp: true, ecosystem: true },
+        features: { terminal: true, packageManager: true, phoneMcp: true, ecosystem: true, agentboxOps: true },
       });
       return;
     }
@@ -129,6 +140,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
     if (url.pathname === GATEWAY_PATH) return gateway.handle(req, res, url, { send, readJson, error });
     if (url.pathname === DSH_PATH) return dshRoute(req, res);
     if (await compatRoutes.handle(req, res, url.pathname, url)) return;
+    if (await opsRoutes.handle(req, res, url.pathname, url)) return;
     if (await ecosystemRoutes.handle(req, res, url.pathname, url)) return;
     if (await terminalRoutes.handle(req, res, url.pathname, url)) return;
     if (!await routes.handle(req, res, url.pathname, url)) error(res, 404, 'not-found', 'no such route');
@@ -215,6 +227,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
     clearInterval(restarting);
     routes.dispose();
     terminalRoutes.dispose();
+    if (!restart) void opsRoutes.dispose().catch(() => {});
     gateway?.close();
     const stopped = new Promise((resolve, reject) => server.close(failure => failure ? reject(failure) : resolve()));
     server.closeIdleConnections?.();

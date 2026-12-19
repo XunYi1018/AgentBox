@@ -539,6 +539,70 @@ class StorageAccess {
   final String guestPath;
 }
 
+/// Root 宿主命令单条审计记录。
+class HostAuditEntry {
+  const HostAuditEntry({
+    required this.ts,
+    required this.uid,
+    required this.execUid,
+    required this.exitCode,
+    required this.blocked,
+    this.rule = '',
+    this.cwd = '/',
+    this.cmd = '',
+  });
+
+  factory HostAuditEntry.fromMap(Map<Object?, Object?> map) => HostAuditEntry(
+    ts: (map['ts'] as num?)?.toInt() ?? 0,
+    uid: (map['uid'] as num?)?.toInt() ?? 0,
+    execUid: (map['execUid'] as num?)?.toInt() ?? 0,
+    exitCode: (map['exitCode'] as num?)?.toInt() ?? 0,
+    blocked: map['blocked'] == true,
+    rule: (map['rule'] as String?) ?? '',
+    cwd: (map['cwd'] as String?) ?? '/',
+    cmd: (map['cmd'] as String?) ?? '',
+  );
+
+  final int ts;
+  final int uid;
+  final int execUid;
+  final int exitCode;
+  final bool blocked;
+  final String rule;
+  final String cwd;
+  final String cmd;
+}
+
+/// Root 宿主安全护栏与审计日志状态快照。
+class HostSecurityState {
+  const HostSecurityState({
+    this.guardEnabled = true,
+    this.customDenyRules = const [],
+    this.builtInRules = const [],
+    this.entries = const [],
+  });
+
+  factory HostSecurityState.fromMap(Map<Object?, Object?> map) {
+    List<String> strList(Object? raw) => raw is List ? [for (final e in raw) e.toString()] : const [];
+    final rawEntries = map['entries'];
+    return HostSecurityState(
+      guardEnabled: map['guardEnabled'] != false,
+      customDenyRules: strList(map['customDenyRules']),
+      builtInRules: strList(map['builtInRules']),
+      entries: [
+        if (rawEntries is List)
+          for (final e in rawEntries)
+            if (e is Map) HostAuditEntry.fromMap(e.cast<Object?, Object?>()),
+      ],
+    );
+  }
+
+  final bool guardEnabled;
+  final List<String> customDenyRules;
+  final List<String> builtInRules;
+  final List<HostAuditEntry> entries;
+}
+
 /// Root 与 Shizuku 特权授权通道当前可用性快照。
 class PrivilegedGrantStatus {
   const PrivilegedGrantStatus({
@@ -706,8 +770,8 @@ class ResetKeep {
   /// Installed plugins with their settings, `cordis.patch.yml` and `.env`.
   final bool pluginsAndSettings;
 
-  /// The reset dialog's starting choice.
-  static const suggested = ResetKeep(uiAndSkills: true);
+  /// The reset dialog's starting choice (默认同时保留全部多 Agent 配置与 Skills，防止重置造成数据丢失).
+  static const suggested = ResetKeep(uiAndSkills: true, pluginsAndSettings: true);
 
   List<String> get wire => [if (uiAndSkills) 'uiAndSkills', if (pluginsAndSettings) 'pluginsAndSettings'];
 
@@ -956,16 +1020,45 @@ class RuntimeBridge {
   /// 设置宿主命令直通的执行身份（0 = Root, 2000 = Shell）。
   Future<void> setHostExecUid(int uid) => _methods.invokeMethod<void>('setHostExecUid', {'uid': uid});
 
-  /// 将当前容器打包导出为 `.tar.gz` 备份文件。
-  Future<({String path, int bytes})> exportContainer({String? destPath}) async {
+  /// 将当前容器打包导出为 `.tar.gz` 备份文件（可选脱敏排除凭据与缓存）。
+  Future<({String path, int bytes, bool sanitized})> exportContainer({String? destPath, bool sanitize = false}) async {
     final map = await _methods.invokeMapMethod<Object?, Object?>(
       'exportContainer',
-      destPath == null ? null : {'destPath': destPath},
+      {'destPath': ?destPath, 'sanitize': sanitize},
     );
     return (
       path: (map?['path'] as String?) ?? '',
       bytes: (map?['bytes'] as num?)?.toInt() ?? 0,
+      sanitized: map?['sanitized'] == true,
     );
+  }
+
+  /// 读取 Root 宿主直通安全护栏配置与近期审计日志（位于 chroot 外部，容器内进程不可篡改）。
+  Future<HostSecurityState> getHostSecurityState({int limit = 120}) async {
+    try {
+      final map = await _methods.invokeMapMethod<Object?, Object?>('getHostSecurityState', {'limit': limit});
+      return HostSecurityState.fromMap(map ?? const {});
+    } on MissingPluginException {
+      return const HostSecurityState();
+    }
+  }
+
+  /// 更新 Root 宿主高危命令护栏开关与自定义拦截词（立即生效，无需重启容器）。
+  Future<HostSecurityState> setHostGuard({
+    required bool enabled,
+    required List<String> customDenyRules,
+  }) async {
+    final map = await _methods.invokeMapMethod<Object?, Object?>('setHostGuard', {
+      'enabled': enabled,
+      'customDenyRules': customDenyRules,
+    });
+    return HostSecurityState.fromMap(map ?? const {});
+  }
+
+  /// 清空宿主命令审计日志。
+  Future<HostSecurityState> clearHostAudit() async {
+    final map = await _methods.invokeMapMethod<Object?, Object?>('clearHostAudit');
+    return HostSecurityState.fromMap(map ?? const {});
   }
 
   /// 导入自定义 Linux arm64 Rootfs 压缩包（`.tar.xz` / `.tar.gz` / `.tar`）。
