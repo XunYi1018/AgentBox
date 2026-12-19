@@ -419,6 +419,7 @@ async function listContainerProcesses(hub) {
         name,
         label,
         category,
+        killable: pid !== process.pid,
         rssMb: Math.round((rssKb / 1024) * 10) / 10,
         threads,
         cpuSec,
@@ -470,6 +471,84 @@ async function sleepIdleAgents(hub) {
   return {
     ok: true,
     closedSessions,
+    beforeRssMb: before.totalRssMb,
+    afterRssMb: after.totalRssMb,
+    freedMb,
+    snapshot: after,
+  };
+}
+
+async function killContainerTarget(hub, remoteControl, { pid = 0, sessionKey = '', force = false } = {}) {
+  const before = await listContainerProcesses(hub);
+  const cleanKey = String(sessionKey ?? '').trim();
+  const targetPid = Number(pid) || 0;
+
+  if (cleanKey) {
+    const live = (hub?.liveSessions?.() ?? []).find(s => s.key === cleanKey);
+    if (!live) {
+      throw new Error('该 Agent 会话已结束或不存在');
+    }
+    await hub.close(cleanKey, { park: true });
+    await new Promise(r => setTimeout(r, 350));
+    const after = await listContainerProcesses(hub);
+    const freedMb = Math.max(0, Math.round((before.totalRssMb - after.totalRssMb) * 10) / 10);
+    return {
+      ok: true,
+      kind: 'session',
+      target: cleanKey,
+      beforeRssMb: before.totalRssMb,
+      afterRssMb: after.totalRssMb,
+      freedMb,
+      snapshot: after,
+    };
+  }
+
+  if (!Number.isInteger(targetPid) || targetPid <= 1) {
+    throw new Error('无效的进程 PID');
+  }
+  if (targetPid === process.pid) {
+    throw new Error('不能单独终止 agent-host 引擎主进程，如需停机请使用引擎总开关');
+  }
+
+  // 安全校验：必须属于当前容器 UID 且为容器托管进程
+  const matched = before.processes.find(p => p.pid === targetPid);
+  if (!matched) {
+    throw new Error(`未找到可管理的容器进程 (PID ${targetPid})，可能已退出`);
+  }
+
+  // 若目标进程是托管中的 Remote Control，走优雅停机清理状态文件
+  const rcSt = await remoteControl?.status?.().catch(() => null);
+  if (rcSt?.running && rcSt.pid === targetPid) {
+    await remoteControl.stop();
+  } else {
+    const sig = force ? 'SIGKILL' : 'SIGTERM';
+    try { process.kill(targetPid, sig); } catch (err) {
+      if (err?.code !== 'ESRCH') throw new Error(`终止进程失败：${err?.message || err}`);
+    }
+    // 等待最多 1.2s，若未退出则自动升级 SIGKILL 确保释放内存
+    let alive = true;
+    for (let i = 0; i < 8; i++) {
+      await new Promise(r => setTimeout(r, 150));
+      try {
+        process.kill(targetPid, 0);
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    if (alive) {
+      try { process.kill(targetPid, 'SIGKILL'); } catch { /* ignore */ }
+      await new Promise(r => setTimeout(r, 200));
+    }
+  }
+
+  const after = await listContainerProcesses(hub);
+  const freedMb = Math.max(0, Math.round((before.totalRssMb - after.totalRssMb) * 10) / 10);
+  return {
+    ok: true,
+    kind: 'process',
+    pid: targetPid,
+    label: matched.label,
     beforeRssMb: before.totalRssMb,
     afterRssMb: after.totalRssMb,
     freedMb,
@@ -532,30 +611,98 @@ function createRemoteControlManager(dataRoot, getEnv) {
   }
 
   async function parseLogStatus() {
-    if (!existsSync(logFile)) return { connectionState: 'idle', lastLine: '', tail: [] };
+    if (!existsSync(logFile)) {
+      return {
+        connectionState: 'idle',
+        authEmail: '',
+        instanceId: '',
+        localAddress: '',
+        lastEvent: '',
+        lastLine: '',
+        tail: [],
+      };
+    }
     try {
-      const raw = await readFile(logFile, 'utf8');
-      const lines = raw.split(/\r?\n/).filter(Boolean).slice(-40);
-      let connectionState = 'connecting';
-      for (const line of lines) {
-        const l = line.toLowerCase();
-        if (l.includes('connected') && !l.includes('disconnected') && !l.includes('not connected')) {
-          connectionState = 'connected';
-        } else if (l.includes('session established') || l.includes('ready for remote') || l.includes('registered')) {
-          connectionState = 'connected';
-        } else if (l.includes('unauthenticated') || l.includes('login required') || l.includes('sign in')) {
-          connectionState = 'auth-required';
-        } else if (l.includes('disconnected') || l.includes('reconnect')) {
-          connectionState = 'reconnecting';
+      const buf = await readFile(logFile);
+      // 最多解析尾部 256 KB，避免长日志溢出且绝不会因 file_watcher 刷屏丢失 Connected 状态
+      const slice = buf.length > 262144 ? buf.subarray(buf.length - 262144) : buf;
+      const allLines = slice.toString('utf8').split(/\r?\n/).filter(Boolean);
+      let startIdx = 0;
+      for (let i = allLines.length - 1; i >= 0; i--) {
+        if (allLines[i].includes('[agentbox] starting agy remote-control') ||
+            allLines[i].includes('Starting language server process with pid')) {
+          startIdx = i;
+          break;
         }
       }
+      const runLines = allLines.slice(startIdx);
+      let connectionState = 'connecting';
+      let authEmail = '';
+      let instanceId = '';
+      let localAddress = '';
+      let lastEvent = '';
+      const keyLines = [];
+
+      for (const line of runLines) {
+        const emailM = line.match(/Headless auth: authenticated as "([^"]+)"/);
+        if (emailM) authEmail = emailM[1];
+        const instM = line.match(/\[remote-control-([0-9a-f-]+)-v2\]/i);
+        if (instM) instanceId = instM[1];
+        const addrM = line.match(/Address:\s+(https?:\/\/\S+)/);
+        if (addrM) localAddress = addrM[1];
+        const portM = line.match(/Language server listening on .*? port at (\d+) for HTTP/);
+        if (portM && !localAddress) localAddress = `http://127.0.0.1:${portM[1]}`;
+
+        if (line.includes('Connection status: Connected') ||
+            line.includes('session established') ||
+            line.includes('ready for remote')) {
+          connectionState = 'connected';
+          lastEvent = '已连接 jetski-webchannel.googleapis.com:443';
+        } else if (line.includes('Starting V2 remote control connection')) {
+          connectionState = 'connecting';
+          lastEvent = '正在连接 Remote Control V2 隧道…';
+        } else if (line.includes('No validated signed-in account') ||
+            line.includes('Remote control is not enabled') ||
+            /unauthenticated|login required/i.test(line)) {
+          connectionState = 'auth-required';
+          lastEvent = line.split(']').slice(1).join(']').trim() || '需先登录 Antigravity 账号';
+        } else if (line.includes('WebChannel OnClose') ||
+            line.includes('Reconnection attempt') ||
+            line.includes('Connection ended') ||
+            line.includes('Connection status: Disconnected')) {
+          connectionState = 'reconnecting';
+          lastEvent = line.split(']').slice(1).join(']').trim() || '连接断开，正在重连…';
+        } else if (line.includes('Remote control disabled, stopping connection')) {
+          connectionState = 'stopped';
+          lastEvent = '已停止';
+        }
+
+        if (/\[agentbox\]|CLI version:|Address:|Headless auth|RemoteControl|remote-control-|Connection status:|Reconnection|WebChannel|Error|error:|failed/i.test(line) &&
+            !/Migration \[MIGRATION_ID_/.test(line)) {
+          keyLines.push(line);
+        }
+      }
+
+      const displayTail = (keyLines.length > 0 ? keyLines : runLines).slice(-14);
       return {
         connectionState,
-        lastLine: lines.at(-1) ?? '',
-        tail: lines.slice(-12),
+        authEmail,
+        instanceId,
+        localAddress,
+        lastEvent,
+        lastLine: displayTail.at(-1) ?? '',
+        tail: displayTail,
       };
     } catch {
-      return { connectionState: 'idle', lastLine: '', tail: [] };
+      return {
+        connectionState: 'idle',
+        authEmail: '',
+        instanceId: '',
+        localAddress: '',
+        lastEvent: '',
+        lastLine: '',
+        tail: [],
+      };
     }
   }
 
@@ -564,7 +711,9 @@ function createRemoteControlManager(dataRoot, getEnv) {
     const pid = await resolveLivePid();
     const running = pid > 0;
     const rssMb = running ? await readPidRssMb(pid) : 0;
-    const logInfo = running ? await parseLogStatus() : { connectionState: 'stopped', lastLine: '', tail: [] };
+    const logInfo = running
+      ? await parseLogStatus()
+      : { connectionState: 'stopped', authEmail: '', instanceId: '', localAddress: '', lastEvent: '', lastLine: '', tail: [] };
     return {
       installed: agyInstalled,
       running,
@@ -574,6 +723,10 @@ function createRemoteControlManager(dataRoot, getEnv) {
       oomProtected: running ? oomProtected : false,
       dangerouslySkipPermissions: dangerouslySkip,
       connectionState: running ? logInfo.connectionState : 'stopped',
+      authEmail: logInfo.authEmail,
+      instanceId: logInfo.instanceId,
+      localAddress: logInfo.localAddress,
+      lastEvent: logInfo.lastEvent,
       lastLine: logInfo.lastLine,
       tail: logInfo.tail,
       logFile,
@@ -646,8 +799,14 @@ function createRemoteControlManager(dataRoot, getEnv) {
       dangerouslySkip,
     }, null, 2)}\n`, { mode: 0o600 });
 
-    // 稍等 1.8s 采集初始连接日志或捕获立即退出错误
-    await new Promise(r => setTimeout(r, 1800));
+    // 轮询等待最多 5.5s，一旦日志确认 Connected 或进程退出立刻返回，避免前端卡在“正在握手连接”
+    for (let i = 0; i < 18; i++) {
+      await new Promise(r => setTimeout(r, 300));
+      const snap = await status();
+      if (!snap.running || snap.connectionState === 'connected' || snap.connectionState === 'auth-required') {
+        return snap;
+      }
+    }
     return status();
   }
 
@@ -1166,13 +1325,22 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
           return true;
         }
 
-        // 2. 容器进程内存看板 & 一键休眠空闲 Agent
+        // 2. 容器进程内存看板、一键休眠空闲 Agent & 单进程/单会话独立关闭
         if (sub === '/runtime/processes' && req.method === 'GET') {
           send(res, 200, await listContainerProcesses(getHub?.()));
           return true;
         }
         if (sub === '/runtime/sleep-idle' && req.method === 'POST') {
           send(res, 200, await sleepIdleAgents(getHub?.()));
+          return true;
+        }
+        if (sub === '/runtime/kill' && req.method === 'POST') {
+          const body = await readJson(req, 8 * 1024);
+          send(res, 200, await killContainerTarget(getHub?.(), remoteControl, {
+            pid: body.pid,
+            sessionKey: body.sessionKey,
+            force: body.force === true,
+          }));
           return true;
         }
 

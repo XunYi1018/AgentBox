@@ -266,6 +266,7 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
   ContainerProcessSnapshot? _snap;
   bool _loading = true;
   bool _sleeping = false;
+  String? _killingKey;
   String? _error;
   String? _sleepBanner;
 
@@ -310,7 +311,7 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
 
   Future<void> _sleepIdle() async {
     final conn = ref.read(activeConnectionProvider).value;
-    if (conn == null || _sleeping) return;
+    if (conn == null || _sleeping || _killingKey != null) return;
     setState(() => _sleeping = true);
     try {
       final res = await conn.client.sleepIdleAgents();
@@ -329,12 +330,96 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
     }
   }
 
+  Future<void> _killSession(ContainerLiveSession session) async {
+    final conn = ref.read(activeConnectionProvider).value;
+    if (conn == null || _sleeping || _killingKey != null) return;
+    final busy = session.status != 'idle';
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('关闭 ${session.backendId} 会话？'),
+        content: Text(
+          busy
+              ? '该会话目前处于运行中状态，关闭将中断当前任务并释放其占用的子进程内存。'
+              : '将优雅关闭该空闲会话并释放对应的 Agent 子进程内存，历史对话记录不受影响。',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+          FilledButton(
+            style: busy
+                ? FilledButton.styleFrom(backgroundColor: DshColors.of(dialog).danger, foregroundColor: DshColors.of(dialog).onDanger)
+                : null,
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('确认关闭'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _killingKey = 'session:${session.key}');
+    try {
+      final res = await conn.client.killContainerTarget(sessionKey: session.key);
+      if (!mounted) return;
+      Feel.finished();
+      setState(() {
+        _snap = res.snapshot;
+        _sleepBanner = '已关闭会话 ${session.backendId}，释放约 ${res.freedMb.toStringAsFixed(1)} MB（总占用 ${res.afterRssMb.toStringAsFixed(1)} MB）';
+      });
+    } on Object catch (err) {
+      if (mounted) setState(() => _sleepBanner = '关闭会话失败：$err');
+    } finally {
+      if (mounted) setState(() => _killingKey = null);
+    }
+  }
+
+  Future<void> _killProcess(ContainerProcessItem proc) async {
+    final conn = ref.read(activeConnectionProvider).value;
+    if (conn == null || _sleeping || _killingKey != null || !proc.killable) return;
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('关闭进程 ${proc.label}？'),
+        content: Text(
+          'PID：${proc.pid}\n内存占用：${proc.rssMb.toStringAsFixed(1)} MB\n'
+          '将先发送 SIGTERM 优雅退出，超时未响应自动强制回收。',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: DshColors.of(dialog).danger,
+              foregroundColor: DshColors.of(dialog).onDanger,
+            ),
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('确认关闭'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _killingKey = 'pid:${proc.pid}');
+    try {
+      final res = await conn.client.killContainerTarget(pid: proc.pid);
+      if (!mounted) return;
+      Feel.finished();
+      setState(() {
+        _snap = res.snapshot;
+        _sleepBanner = '已关闭 ${proc.label} (PID ${proc.pid})，释放约 ${res.freedMb.toStringAsFixed(1)} MB（总占用 ${res.afterRssMb.toStringAsFixed(1)} MB）';
+      });
+    } on Object catch (err) {
+      if (mounted) setState(() => _sleepBanner = '关闭进程失败：$err');
+    } finally {
+      if (mounted) setState(() => _killingKey = null);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
-    final maxH = MediaQuery.sizeOf(context).height * 0.80;
+    final maxH = MediaQuery.sizeOf(context).height * 0.82;
     final snap = _snap;
+    final busy = _sleeping || _killingKey != null;
 
     return SafeArea(
       top: false,
@@ -350,10 +435,15 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
                 SheetIconButton(
                   tooltip: '刷新',
                   icon: AppIcons.refresh,
-                  onPressed: _sleeping ? null : () => unawaited(_load()),
+                  onPressed: busy ? null : () => unawaited(_load()),
                 ),
               ],
             ),
+            if (busy)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: LinearProgressIndicator(minHeight: 2),
+              ),
             if (_loading)
               const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))
             else if (_error != null)
@@ -380,21 +470,68 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
                       ),
                       const SizedBox(height: 12),
                       FilledButton.icon(
-                        onPressed: _sleeping ? null : () => unawaited(_sleepIdle()),
+                        onPressed: busy ? null : () => unawaited(_sleepIdle()),
                         icon: const Icon(AppIcons.lowPower, size: 18),
                         label: Text(
                           _sleeping
                               ? '正在回收空闲进程…'
-                              : '一键休眠空闲 Agent（可回收 ${snap.idleSessionCount} 个空闲会话）',
+                              : '一键休眠全部空闲 Agent（可回收 ${snap.idleSessionCount} 个空闲会话）',
                         ),
                       ),
                       if (_sleepBanner != null) ...[
                         const SizedBox(height: 8),
                         Text(_sleepBanner!, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary)),
                       ],
+                      if (snap.liveSessions.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        Text(
+                          '运行中的 Agent 会话（共 ${snap.liveSessions.length} 个，可单独关闭）',
+                          style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final s in snap.liveSessions)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          s.backendId,
+                                          style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                                        ),
+                                        Text(
+                                          '${s.status == "idle" ? "空闲" : "运行中"} · 连接数 ${s.clients} · 活跃于 ${_formatEpoch(s.lastActive)}',
+                                          style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      foregroundColor: colors.danger,
+                                    ),
+                                    onPressed: busy ? null : () => unawaited(_killSession(s)),
+                                    icon: const Icon(AppIcons.stop, size: 15),
+                                    label: Text(_killingKey == 'session:${s.key}' ? '关闭中…' : '关闭'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
                       const SizedBox(height: 14),
                       Text(
-                        '进程明细（共 ${snap.processCount} 个，按内存降序）',
+                        '容器进程明细（共 ${snap.processCount} 个，按内存降序，支持单独终止）',
                         style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary),
                       ),
                       const SizedBox(height: 8),
@@ -423,6 +560,32 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
                                       style: AppType.monoLabel(color: theme.colorScheme.primary)
                                           .copyWith(fontWeight: FontWeight.w600),
                                     ),
+                                    const SizedBox(width: 6),
+                                    if (p.killable)
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          minimumSize: const Size(44, 28),
+                                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                                          foregroundColor: colors.danger,
+                                        ),
+                                        onPressed: busy ? null : () => unawaited(_killProcess(p)),
+                                        child: Text(_killingKey == 'pid:${p.pid}' ? '关闭中' : '关闭'),
+                                      )
+                                    else
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: theme.colorScheme.primaryContainer,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          '引擎常驻',
+                                          style: theme.textTheme.labelSmall?.copyWith(
+                                            color: theme.colorScheme.onPrimaryContainer,
+                                          ),
+                                        ),
+                                      ),
                                   ],
                                 ),
                                 const SizedBox(height: 2),
@@ -473,6 +636,7 @@ class _RemoteControlSheet extends ConsumerStatefulWidget {
 
 class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
   RemoteControlStatus? _status;
+  Timer? _pollTimer;
   bool _loading = true;
   bool _busy = false;
   bool _dangerouslySkip = true;
@@ -485,7 +649,26 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
     unawaited(_load());
   }
 
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  void _schedulePoll(RemoteControlStatus? st) {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (!mounted || st == null || !st.running) return;
+    // 握手中每 2s 自动刷新，已连接后每 6s 低频刷新 RSS 与心跳状态
+    final interval = st.connectionState == 'connected'
+        ? const Duration(seconds: 6)
+        : const Duration(seconds: 2);
+    _pollTimer = Timer(interval, () {
+      if (mounted && !_busy) unawaited(_load(silent: true));
+    });
+  }
+
+  Future<void> _load({bool silent = false}) async {
     final conn = ref.read(activeConnectionProvider).value;
     if (conn == null) {
       if (mounted) {
@@ -496,10 +679,12 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
       }
       return;
     }
-    setState(() {
-      _loading = _status == null;
-      _error = null;
-    });
+    if (!silent) {
+      setState(() {
+        _loading = _status == null;
+        _error = null;
+      });
+    }
     try {
       final st = await conn.client.remoteControlStatus();
       if (mounted) {
@@ -508,9 +693,10 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
           _dangerouslySkip = st.dangerouslySkipPermissions;
           _loading = false;
         });
+        _schedulePoll(st);
       }
     } on Object catch (err) {
-      if (mounted) {
+      if (mounted && !silent) {
         setState(() {
           _loading = false;
           _error = '$err';
@@ -522,6 +708,7 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
   Future<void> _toggle(bool start) async {
     final conn = ref.read(activeConnectionProvider).value;
     if (conn == null || _busy) return;
+    _pollTimer?.cancel();
     setState(() {
       _busy = true;
       _error = null;
@@ -536,6 +723,7 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
       if (mounted) {
         Feel.tick();
         setState(() => _status = st);
+        _schedulePoll(st);
       }
     } on Object catch (err) {
       if (mounted) setState(() => _error = '$err');
@@ -557,7 +745,7 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
     final st = _status;
-    final maxH = MediaQuery.sizeOf(context).height * 0.80;
+    final maxH = MediaQuery.sizeOf(context).height * 0.82;
 
     return SafeArea(
       top: false,
@@ -577,6 +765,11 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
                 ),
               ],
             ),
+            if (_busy || (st != null && st.running && st.connectionState == 'connecting'))
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: LinearProgressIndicator(minHeight: 2),
+              ),
             if (_loading)
               const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))
             else
@@ -603,8 +796,23 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
                             ),
                             if (st.running) _StatBadge(label: 'PID / RSS', value: '${st.pid} · ${st.rssMb.toStringAsFixed(1)} MB'),
                             if (st.running && st.oomProtected) const _StatBadge(label: '保活', value: 'OOM -1000 已加固', accent: true),
+                            if (st.running && st.authEmail.isNotEmpty) _StatBadge(label: '登录账号', value: st.authEmail),
+                            if (st.running && st.instanceId.isNotEmpty)
+                              _StatBadge(
+                                label: '隧道实例',
+                                value: st.instanceId.length > 12 ? '${st.instanceId.substring(0, 12)}…' : st.instanceId,
+                              ),
                           ],
                         ),
+                        if (st.running && st.lastEvent.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            st.lastEvent,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: st.connectionState == 'connected' ? theme.colorScheme.primary : colors.textTertiary,
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 10),
                         SwitchListTile.adaptive(
                           contentPadding: EdgeInsets.zero,
@@ -649,7 +857,7 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
                           ),
                         if (st.tail.isNotEmpty) ...[
                           const SizedBox(height: 14),
-                          Text('最近运行日志', style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary)),
+                          Text('关键连接日志', style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary)),
                           const SizedBox(height: 6),
                           Container(
                             padding: const EdgeInsets.all(10),

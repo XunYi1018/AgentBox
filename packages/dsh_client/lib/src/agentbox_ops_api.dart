@@ -74,6 +74,7 @@ class ContainerProcessItem {
     required this.threads,
     required this.cpuSec,
     required this.ageSec,
+    this.killable = true,
     this.cmdline = '',
   });
 
@@ -85,20 +86,50 @@ class ContainerProcessItem {
   final int threads;
   final double cpuSec;
   final int ageSec;
+  final bool killable;
   final String cmdline;
 
   factory ContainerProcessItem.fromJson(Object? raw) {
     final m = asMapOrEmpty(raw);
+    final category = asString(m['category']) ?? 'other';
     return ContainerProcessItem(
       pid: (m['pid'] is num) ? (m['pid']! as num).toInt() : 0,
       name: asString(m['name']) ?? '',
       label: asString(m['label']) ?? '',
-      category: asString(m['category']) ?? 'other',
+      category: category,
       rssMb: (m['rssMb'] is num) ? (m['rssMb']! as num).toDouble() : 0.0,
       threads: (m['threads'] is num) ? (m['threads']! as num).toInt() : 1,
       cpuSec: (m['cpuSec'] is num) ? (m['cpuSec']! as num).toDouble() : 0.0,
       ageSec: (m['ageSec'] is num) ? (m['ageSec']! as num).toInt() : 0,
+      killable: m['killable'] != false && category != 'host',
       cmdline: asString(m['cmdline']) ?? '',
+    );
+  }
+}
+
+class ContainerLiveSession {
+  const ContainerLiveSession({
+    required this.key,
+    required this.backendId,
+    required this.status,
+    this.clients = 0,
+    this.lastActive = 0,
+  });
+
+  final String key;
+  final String backendId;
+  final String status;
+  final int clients;
+  final int lastActive;
+
+  factory ContainerLiveSession.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return ContainerLiveSession(
+      key: asString(m['key']) ?? '',
+      backendId: asString(m['backendId']) ?? '',
+      status: asString(m['status']) ?? 'idle',
+      clients: (m['clients'] is num) ? (m['clients']! as num).toInt() : 0,
+      lastActive: (m['lastActive'] is num) ? (m['lastActive']! as num).toInt() : 0,
     );
   }
 }
@@ -111,6 +142,7 @@ class ContainerProcessSnapshot {
     required this.processCount,
     required this.idleSessionCount,
     required this.activeSessionCount,
+    this.liveSessions = const [],
     required this.processes,
   });
 
@@ -120,6 +152,7 @@ class ContainerProcessSnapshot {
   final int processCount;
   final int idleSessionCount;
   final int activeSessionCount;
+  final List<ContainerLiveSession> liveSessions;
   final List<ContainerProcessItem> processes;
 
   factory ContainerProcessSnapshot.fromJson(Object? raw) {
@@ -131,7 +164,41 @@ class ContainerProcessSnapshot {
       processCount: (m['processCount'] is num) ? (m['processCount']! as num).toInt() : 0,
       idleSessionCount: (m['idleSessionCount'] is num) ? (m['idleSessionCount']! as num).toInt() : 0,
       activeSessionCount: (m['activeSessionCount'] is num) ? (m['activeSessionCount']! as num).toInt() : 0,
+      liveSessions: [for (final s in asListOrEmpty(m['liveSessions'])) ContainerLiveSession.fromJson(s)],
       processes: [for (final p in asListOrEmpty(m['processes'])) ContainerProcessItem.fromJson(p)],
+    );
+  }
+}
+
+class KillTargetResult {
+  const KillTargetResult({
+    required this.kind,
+    required this.beforeRssMb,
+    required this.afterRssMb,
+    required this.freedMb,
+    required this.snapshot,
+    this.pid,
+    this.label = '',
+  });
+
+  final String kind;
+  final int? pid;
+  final String label;
+  final double beforeRssMb;
+  final double afterRssMb;
+  final double freedMb;
+  final ContainerProcessSnapshot snapshot;
+
+  factory KillTargetResult.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return KillTargetResult(
+      kind: asString(m['kind']) ?? 'process',
+      pid: (m['pid'] is num) ? (m['pid']! as num).toInt() : null,
+      label: asString(m['label']) ?? '',
+      beforeRssMb: (m['beforeRssMb'] is num) ? (m['beforeRssMb']! as num).toDouble() : 0.0,
+      afterRssMb: (m['afterRssMb'] is num) ? (m['afterRssMb']! as num).toDouble() : 0.0,
+      freedMb: (m['freedMb'] is num) ? (m['freedMb']! as num).toDouble() : 0.0,
+      snapshot: ContainerProcessSnapshot.fromJson(m['snapshot']),
     );
   }
 }
@@ -173,6 +240,10 @@ class RemoteControlStatus {
     required this.oomProtected,
     required this.dangerouslySkipPermissions,
     required this.connectionState,
+    this.authEmail = '',
+    this.instanceId = '',
+    this.localAddress = '',
+    this.lastEvent = '',
     this.lastLine = '',
     this.tail = const [],
     this.logFile = '',
@@ -188,6 +259,10 @@ class RemoteControlStatus {
   final bool oomProtected;
   final bool dangerouslySkipPermissions;
   final String connectionState; // stopped | connecting | connected | reconnecting | auth-required
+  final String authEmail;
+  final String instanceId;
+  final String localAddress;
+  final String lastEvent;
   final String lastLine;
   final List<String> tail;
   final String logFile;
@@ -205,6 +280,10 @@ class RemoteControlStatus {
       oomProtected: m['oomProtected'] == true,
       dangerouslySkipPermissions: m['dangerouslySkipPermissions'] != false,
       connectionState: asString(m['connectionState']) ?? 'stopped',
+      authEmail: asString(m['authEmail']) ?? '',
+      instanceId: asString(m['instanceId']) ?? '',
+      localAddress: asString(m['localAddress']) ?? '',
+      lastEvent: asString(m['lastEvent']) ?? '',
       lastLine: asString(m['lastLine']) ?? '',
       tail: [for (final l in asListOrEmpty(m['tail'])) l.toString()],
       logFile: asString(m['logFile']) ?? '',
@@ -394,6 +473,20 @@ extension AgentBoxOpsApi on DshClient {
     final conn = await _opsConnection();
     final res = await conn.postJson('$ecosystemApiPrefix/runtime/sleep-idle', const {}, timeout: const Duration(seconds: 25));
     return SleepIdleResult.fromJson(_decodeOps('/runtime/sleep-idle', res));
+  }
+
+  Future<KillTargetResult> killContainerTarget({int? pid, String? sessionKey, bool force = false}) async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/runtime/kill',
+      {
+        'pid': ?pid,
+        if (sessionKey != null && sessionKey.isNotEmpty) 'sessionKey': sessionKey,
+        'force': force,
+      },
+      timeout: const Duration(seconds: 20),
+    );
+    return KillTargetResult.fromJson(_decodeOps('/runtime/kill', res));
   }
 
   // 3. Antigravity Remote Control 托管
