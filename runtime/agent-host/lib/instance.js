@@ -102,6 +102,7 @@ async function claim(path, text, held) {
   const own = `${path}.${randomUUID()}`;
   // Linked into place, so nobody reads it half written.
   await writeFile(own, text, { flag: 'wx', mode: 0o600 });
+  let enoentStreak = 0;
   try {
     for (;;) {
       try {
@@ -111,7 +112,19 @@ async function claim(path, text, held) {
         if (failure.code !== 'EEXIST') throw failure;
       }
       const left = await read(path);
-      if (left === undefined) continue;
+      if (left === undefined) {
+        // 兼容 tawcroot 等虚拟硬链层下 link() 返回 EEXIST 但 read() 返回 ENOENT：退避并设上限，防止零延迟死循环烧满 CPU 且不误删存活实例锁文件。
+        enoentStreak += 1;
+        if (enoentStreak >= 25) {
+          throw Object.assign(
+            new Error(`lock file ${path} kept returning ENOENT after EEXIST (${enoentStreak} attempts)`),
+            { code: 'lock-unreadable' },
+          );
+        }
+        await delay(20);
+        continue;
+      }
+      enoentStreak = 0;
       if (await held(left)) await delay(20);
       else await drop(path, left);
     }
