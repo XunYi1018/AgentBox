@@ -1620,8 +1620,9 @@ export class AgentHub {
     if (live.cancellation) return refuse('a cancellation is still unsettled for this session', staged);
     if (kindOf(live.backendId) === 'acp' && (placement === 'followup' || placement === 'steer')) {
       const running = live.session.status !== 'idle';
-      // 1. 支持官方原生运行中插话的 ACP Agent（mcode / pi；严格排除 agy）：直接注入当前回合。
-      if (placement === 'steer' && running && live.queue.length === 0 && live.session.capabilities.steer === true) {
+      // 1. 支持官方原生运行中插话的 ACP Agent（Antigravity 并发 session/prompt / MiniMax Code / Pi）：
+      //    直接注入当前正在执行的任务，不受排队 followup 阻挡。
+      if (placement === 'steer' && running && live.session.capabilities.steer === true) {
         try {
           const steered = await this.#send(live, input, staged, 'steer');
           if (steered.accepted) {
@@ -1632,7 +1633,7 @@ export class AgentHub {
         // 若当前回合已结束或原生插话暂不可用，降级进入优先插队队列而不丢消息。
         if (this.#live.get(live.key) !== live) return refuse('this session is no longer running on the host', staged);
       }
-      // 2. 标准单回合 ACP（如 Antigravity / DSH ACP）或已有排队消息时：无侵入优先插队（steer 排在 followup 之前）。
+      // 2. 上游严格单回合互斥的 ACP（如 DSH ACP）或排队消息（followup）时：无侵入优先插队（steer 排在 followup 之前）。
       if (live.queue.length > 0 || live.session.status !== 'idle') {
         if (live.queue.length >= MAX_QUEUED) return refuse('too many messages are already waiting for this turn', staged);
         live.claiming = false;

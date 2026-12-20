@@ -6,13 +6,19 @@ import {
   summarizeModalities as __agentboxSummarizeModalities,
 } from '../../agentbox-multimodal.js';
 import {
+  acpSteerMode as __agentboxAcpSteerMode,
   canNativeAcpSteer as __agentboxCanNativeAcpSteer,
+  createExternalTurnTelemetryReader as __agentboxCreateExternalTelemetryReader,
   enrichAcpToolInput as __agentboxEnrichAcpToolInput,
   estimateTextTokens as __agentboxEstimateTextTokens,
   extractAcpFallbackDiffs as __agentboxExtractAcpFallbackDiffs,
   extractAcpPath as __agentboxExtractAcpPath,
+  extractAcpPromptMetaDurationMs as __agentboxExtractAcpPromptMetaDurationMs,
+  extractAcpUsageUpdate as __agentboxExtractAcpUsageUpdate,
   inferAcpToolKind as __agentboxInferAcpToolKind,
+  mergeNormalizedUsage as __agentboxMergeNormalizedUsage,
   normalizeAcpPromptUsage as __agentboxNormalizeAcpPromptUsage,
+  resolveEffectiveDecodingMs as __agentboxResolveEffectiveDecodingMs,
   sendNativeAcpSteer as __agentboxSendNativeAcpSteer,
 } from '../../agentbox-telemetry.js';
 const require = __dshGoCreateRequire(import.meta.url);
@@ -27869,8 +27875,36 @@ var AcpTranslator = class {
   turnOutputChars = "";
   turnFirstTokenTime;
   turnLastTokenTime;
+  turnMetaUsage;
+  turnDeltaMs = 0;
+  modelPhaseStart;
+  turnModelElapsedMs = 0;
+  permissionPaused = false;
   get currentTurn() {
     return this.turn;
+  }
+  get hasTurnMetaUsage() {
+    return this.turnMetaUsage !== void 0;
+  }
+  pauseModelClock(at = now()) {
+    if (this.modelPhaseStart !== void 0 && at >= this.modelPhaseStart) {
+      this.turnModelElapsedMs += at - this.modelPhaseStart;
+    }
+    this.modelPhaseStart = void 0;
+  }
+  resumeModelClock(at = now()) {
+    if (this.turnOpen && !this.permissionPaused && this.modelPhaseStart === void 0) {
+      this.modelPhaseStart = at;
+    }
+  }
+  setPermissionPaused(paused, at = now()) {
+    if (paused) {
+      this.permissionPaused = true;
+      this.pauseModelClock(at);
+    } else {
+      this.permissionPaused = false;
+      if (this.tools.size === 0) this.resumeModelClock(at);
+    }
   }
   /** A live user prompt opens a turn. */
   userPrompt(id, text2, blocks, images = [], live2 = true) {
@@ -27883,7 +27917,12 @@ var AcpTranslator = class {
     this.turnOutputChars = "";
     this.turnFirstTokenTime = void 0;
     this.turnLastTokenTime = void 0;
+    this.turnMetaUsage = void 0;
+    this.turnDeltaMs = 0;
+    this.turnModelElapsedMs = 0;
+    this.permissionPaused = false;
     const time = now();
+    this.modelPhaseStart = live2 ? time : void 0;
     events.push({ type: "turn.start", turn: this.turn, origin: "user", userMessageId: id, time });
     events.push({ type: "user.message", id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: "user", text: text2, blocks, ...images.length === 0 ? {} : { images } });
     return events;
@@ -27891,6 +27930,7 @@ var AcpTranslator = class {
   /** Records a mid-turn steered user message without closing the running turn. */
   steerPrompt(id, text2, blocks, images = []) {
     const time = now();
+    this.resumeModelClock(time);
     return [{ type: "user.message", id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: "steer", text: text2, blocks, ...images.length === 0 ? {} : { images } }];
   }
   update(update) {
@@ -27948,6 +27988,8 @@ var AcpTranslator = class {
       case "usage_update": {
         const sample = update;
         this.cost = acpCost(sample.cost) ?? this.cost;
+        const metaUsage = __agentboxExtractAcpUsageUpdate(sample);
+        if (metaUsage !== void 0) this.turnMetaUsage = metaUsage;
         const used = tokenCount(sample.used);
         const max = tokenCount(sample.size);
         if (used !== void 0) this.lastContextUsed = used;
@@ -27982,8 +28024,16 @@ var AcpTranslator = class {
     return { type: "permission.request", request };
   }
   /** The `session/prompt` answer (or the replay's end) closes the turn. */
-  promptEnd(result) {
-    return this.closeTurn(stopReason(result.stopReason), acpPromptUsage(result.usage));
+  promptEnd(result, externalTelemetry, carriedUsage) {
+    const wireUsage = acpPromptUsage(result?.usage) ?? this.turnMetaUsage;
+    const baseUsage = wireUsage ?? externalTelemetry?.usage;
+    const mergedUsage = __agentboxMergeNormalizedUsage(carriedUsage, baseUsage);
+    if (externalTelemetry?.costDelta > 0) {
+      const prevAmount = this.cost?.currency === "USD" ? this.cost.amount : 0;
+      this.cost = { amount: Number((prevAmount + externalTelemetry.costDelta).toFixed(6)), currency: "USD", source: "backend" };
+    }
+    const providerDurationMs = externalTelemetry?.decodingMs || __agentboxExtractAcpPromptMetaDurationMs(result);
+    return this.closeTurn(stopReason(result?.stopReason ?? "end_turn"), mergedUsage, { providerDurationMs });
   }
   promptFailed(message) {
     return this.closeTurn({ kind: "error", message });
@@ -28027,6 +28077,11 @@ var AcpTranslator = class {
     const attempt = this.attempt;
     if (attempt === void 0) return [];
     this.attempt = void 0;
+    const settledAt = now();
+    if (attempt.firstTokenTime !== void 0 && attempt.lastTokenTime !== void 0 && attempt.lastTokenTime >= attempt.firstTokenTime) {
+      this.turnDeltaMs += attempt.lastTokenTime - attempt.firstTokenTime;
+    }
+    this.pauseModelClock(settledAt);
     const blocks = [];
     if (attempt.reasoning !== "") blocks.push({ type: "reasoning", text: attempt.reasoning });
     if (attempt.text !== "") blocks.push({ type: "text", text: attempt.text });
@@ -28038,7 +28093,7 @@ var AcpTranslator = class {
         turn: this.turn,
         step: this.step,
         attemptId: attempt.id,
-        time: now(),
+        time: settledAt,
         ...attempt.firstTokenTime === void 0 ? {} : { firstTokenTime: attempt.firstTokenTime },
         ...attempt.lastTokenTime === void 0 ? {} : { lastTokenTime: attempt.lastTokenTime },
         blocks,
@@ -28052,6 +28107,7 @@ var AcpTranslator = class {
     if (this.settledTools.has(call.toolCallId)) return [];
     if (this.tools.has(call.toolCallId)) return this.toolUpdate(call);
     const events = [...this.settleFinished(), ...this.settleAttempt()];
+    this.pauseModelClock();
     if (!this.turnOpen) {
       this.turn += 1;
       this.turnOpen = true;
@@ -28081,6 +28137,7 @@ var AcpTranslator = class {
     if (this.live && !tool.todo && isTerminal(tool.call) && (tool.call.content?.length ?? 0) > 0) {
       events.push(...this.settle(call.toolCallId, tool, { kind: "completed" }));
       this.tools.delete(call.toolCallId);
+      if (this.tools.size === 0) this.resumeModelClock();
     }
     return events;
   }
@@ -28092,6 +28149,7 @@ var AcpTranslator = class {
       events.push(...this.settle(callId, tool, { kind: "completed" }));
       this.tools.delete(callId);
     }
+    if (this.tools.size === 0) this.resumeModelClock();
     return events;
   }
   settle(callId, tool, reason) {
@@ -28119,7 +28177,7 @@ var AcpTranslator = class {
     const items = tool.todo && !isError ? agyTodoItems(call.rawInput) : void 0;
     return items === void 0 ? [result] : [result, { type: "todo.write", items }];
   }
-  closeTurn(reason, usage) {
+  closeTurn(reason, usage, options = {}) {
     if (!this.turnOpen) return [];
     const events = this.settleAttempt();
     for (const [callId, tool] of this.tools) events.push(...this.settle(callId, tool, reason));
@@ -28128,6 +28186,8 @@ var AcpTranslator = class {
     this.step = 0;
     this.turnOpen = false;
     this.afterTool = false;
+    const endTime = now();
+    this.pauseModelClock(endTime);
     let resolvedUsage = usage;
     if (resolvedUsage === void 0 && this.live) {
       const estOutput = __agentboxEstimateTextTokens(this.turnOutputChars);
@@ -28137,7 +28197,25 @@ var AcpTranslator = class {
         resolvedUsage = { input: estInput, output: estOutput, estimated: true };
       }
     }
-    const endTime = now();
+    const rawDeltaMs = this.turnDeltaMs > 0
+      ? this.turnDeltaMs
+      : (this.turnFirstTokenTime !== void 0 && this.turnLastTokenTime !== void 0 && this.turnLastTokenTime >= this.turnFirstTokenTime
+          ? this.turnLastTokenTime - this.turnFirstTokenTime
+          : 0);
+    const effectiveDecodingMs = this.live
+      ? __agentboxResolveEffectiveDecodingMs({
+          deltaMs: rawDeltaMs,
+          activeModelMs: this.turnModelElapsedMs,
+          providerDurationMs: options.providerDurationMs ?? 0,
+          outputTokens: resolvedUsage?.output ?? 0,
+        })
+      : 0;
+    const timingPatch = effectiveDecodingMs >= 200
+      ? { firstTokenTime: endTime - effectiveDecodingMs, lastTokenTime: endTime, decodingMs: effectiveDecodingMs }
+      : {
+          ...this.turnFirstTokenTime === void 0 ? {} : { firstTokenTime: this.turnFirstTokenTime },
+          ...this.turnLastTokenTime === void 0 ? {} : { lastTokenTime: this.turnLastTokenTime },
+        };
     if (resolvedUsage !== void 0) {
       events.push({
         type: "usage",
@@ -28145,8 +28223,7 @@ var AcpTranslator = class {
         turn: this.turn,
         usage: resolvedUsage,
         time: endTime,
-        ...this.turnFirstTokenTime === void 0 ? {} : { firstTokenTime: this.turnFirstTokenTime },
-        ...this.turnLastTokenTime === void 0 ? {} : { lastTokenTime: this.turnLastTokenTime }
+        ...timingPatch
       });
     }
     events.push({
@@ -28154,14 +28231,17 @@ var AcpTranslator = class {
       turn: this.turn,
       reason,
       time: endTime,
-      ...this.turnFirstTokenTime === void 0 ? {} : { firstTokenTime: this.turnFirstTokenTime },
-      ...this.turnLastTokenTime === void 0 ? {} : { lastTokenTime: this.turnLastTokenTime },
+      ...timingPatch,
       ...resolvedUsage === void 0 ? {} : { usage: resolvedUsage },
       ...this.cost === void 0 ? {} : { cost: this.cost }
     });
     this.turnOutputChars = "";
     this.turnFirstTokenTime = void 0;
     this.turnLastTokenTime = void 0;
+    this.turnMetaUsage = void 0;
+    this.turnDeltaMs = 0;
+    this.turnModelElapsedMs = 0;
+    this.permissionPaused = false;
     return events;
   }
 };
@@ -28830,6 +28910,10 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
   let seeded = false;
   let sessionId = target.kind === "resume" ? target.sessionId : "";
   let translator = new AcpTranslator(sessionId, paths, agentKey);
+  let externalTelemetry = null;
+  const inflightPrompts = /* @__PURE__ */ new Set();
+  let latestPromptToken = null;
+  let carriedUsage;
   let commands = [];
   let permissionSeq = 0;
   let authentication;
@@ -28893,6 +28977,7 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     return new Promise((resolve5) => {
       const event = translator.permission(requestId, asked);
       if (event.type !== "permission.request") return;
+      translator.setPermissionPaused(true);
       permissions.set(requestId, { view: event.request, settle: (outcome) => resolve5({ outcome }) });
       emit([event]);
       if (permissions.size > 0) setStatus("requires-action");
@@ -28911,6 +28996,9 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
         discovery.connections?.delete(agent);
         if (connection !== agent) return;
         clearCancel();
+        inflightPrompts.clear();
+        latestPromptToken = null;
+        carriedUsage = void 0;
         authentication?.dispose();
         if (status === "disposed") return;
         status = "disposed";
@@ -28927,6 +29015,7 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
   function settleAll() {
     const pending = [...permissions];
     permissions.clear();
+    translator.setPermissionPaused(false);
     return pending.map(([requestId, pending2]) => {
       pending2.settle({ outcome: "cancelled" });
       return { type: "permission.settled", requestId, outcome: "cancelled" };
@@ -28990,6 +29079,8 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     await connection.close();
     throw new Error(`${backendId}: session/new returned no session id`);
   }
+  externalTelemetry = __agentboxCreateExternalTelemetryReader(agentKey, { sessionId, cwd });
+  if (target.kind === "resume") externalTelemetry?.seed();
   if (agy && target.kind === "resume") {
     await restoreSettings(pickedAgySettings(host, sessionId));
     if (disposed()) throw new Error(`${backendId}: the agent process exited while the session opened`);
@@ -29030,6 +29121,9 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
           discovery.init = init;
           discovery.connections ??= /* @__PURE__ */ new Map();
           discovery.connections.set(connection, { init, host, env });
+          inflightPrompts.clear();
+          latestPromptToken = null;
+          carriedUsage = void 0;
           const settled = [...settleAll(), ...translator.connectionReplaced()];
           status = "idle";
           emit([...settled, ...config.seed(state), { type: "session.status", status: "idle" }]);
@@ -29092,7 +29186,10 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
         const option = decision.kind === "allow-always" && decision.optionId !== void 0 ? pending.view.options.find((o) => o.id === decision.optionId) : pending.view.options.find((o) => o.kind === wanted);
         pending.settle(option === void 0 ? { outcome: "cancelled" } : { outcome: "selected", optionId: option.id });
         emit([{ type: "permission.settled", requestId, outcome: option === void 0 ? "cancelled" : decision.kind === "reject" ? "rejected" : decision.kind }]);
-        if (permissions.size === 0 && status === "requires-action") setStatus("running");
+        if (permissions.size === 0) {
+          translator.setPermissionPaused(false);
+          if (status === "requires-action") setStatus("running");
+        }
       },
       pending: () => [...permissions.values()].map((p) => p.view)
     },
@@ -29121,6 +29218,55 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     discovery.connections ??= /* @__PURE__ */ new Map();
     discovery.connections.set(connection, { init, host, env: initialLaunch.env });
   }
+  const finishTurn = (events) => {
+    clearCancel();
+    const settled = settleAll();
+    if (status === "disposed") return emit([...settled, ...events]);
+    status = "idle";
+    emit([...settled, ...events, { type: "session.status", status: "idle" }]);
+  };
+  const failTurn = (error) => {
+    if (!isAcpAuthRequired(error)) return finishTurn(translator.promptFailed(errorText3(error)));
+    authentication?.required();
+    const message = acpText(host.locale(), authentication === void 0 ? "auth-open-required" : "auth-required");
+    finishTurn([...translator.promptFailed(message), { type: "notice", level: "error", text: message }]);
+  };
+  const dispatchPrompt = (prompt, onBeforeSend) => {
+    const token = Symbol("prompt");
+    inflightPrompts.add(token);
+    latestPromptToken = token;
+    onBeforeSend?.();
+    let settled = false;
+    const settlePrompt = (ok, payload) => {
+      if (settled) return;
+      settled = true;
+      inflightPrompts.delete(token);
+      if (token !== latestPromptToken && inflightPrompts.size > 0) {
+        // 官方 `agy acp` 并发 `session/prompt` 转向交接：旧 prompt 会以 `{ stopReason: "end_turn" }`
+        // 立刻结束并把活动回合转交给新 prompt，严禁提前关闭当前回合。
+        if (ok && payload?.usage) {
+          carriedUsage = __agentboxMergeNormalizedUsage(carriedUsage, acpPromptUsage(payload.usage));
+        }
+        return;
+      }
+      if (ok) {
+        const hasWireUsage = acpPromptUsage(payload?.usage) !== void 0 || translator.hasTurnMetaUsage;
+        const ext = !hasWireUsage ? externalTelemetry?.readTurn() : null;
+        const extra = carriedUsage;
+        carriedUsage = void 0;
+        finishTurn(translator.promptEnd(payload, ext, extra));
+      } else {
+        carriedUsage = void 0;
+        failTurn(payload);
+      }
+    };
+    void connection.request(
+      "session/prompt",
+      { sessionId, prompt },
+      (result) => settlePrompt(true, result),
+      (error) => settlePrompt(false, error)
+    ).catch((error) => settlePrompt(false, error));
+  };
   return {
     ref: { backendId, sessionId },
     cwd,
@@ -29142,6 +29288,30 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     async submit(input, placement) {
       if (status === "disposed") return { accepted: false, reason: "disposed", dropped: true };
       if (placement === "steer" && status !== "idle" && !authentication?.busy && __agentboxCanNativeAcpSteer(agentKey, init)) {
+        const steerMode = __agentboxAcpSteerMode(agentKey);
+        if (steerMode === "agy-prompt") {
+          // 严格调用官方 `agy acp` 并发 `session/prompt`（官方文档支持的原生运行中转向，零注入、零非标 RPC）。
+          if (inflightPrompts.size === 0) {
+            return { accepted: false, reason: "steer-fallback-queue", dropped: true };
+          }
+          const steerAbort = new AbortController();
+          let prompt;
+          try {
+            prompt = await promptBlocks(input, steerAbort.signal);
+          } catch (error) {
+            if (disposed()) return { accepted: false, reason: "disposed", dropped: true };
+            return { accepted: false, reason: errorText3(error), dropped: true };
+          }
+          if (disposed()) return { accepted: false, reason: "disposed", dropped: true };
+          if (status === "idle" || inflightPrompts.size === 0) {
+            return { accepted: false, reason: "steer-fallback-queue", dropped: true };
+          }
+          const blocks = input.blocks ?? [{ type: "text", text: input.text }];
+          dispatchPrompt(prompt, () => {
+            emit(translator.steerPrompt(input.clientMessageId, input.text, blocks, input.images));
+          });
+          return { accepted: true, steered: true };
+        }
         const steered = await __agentboxSendNativeAcpSteer({
           agentKey,
           connection,
@@ -29175,24 +29345,7 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
       preparing = void 0;
       const blocks = input.blocks ?? [{ type: "text", text: input.text }];
       const started = [...translator.userPrompt(input.clientMessageId, input.text, blocks, input.images), { type: "session.status", status: "running" }];
-      let finished = false;
-      const finish = (events) => {
-        clearCancel();
-        finished = true;
-        const settled = settleAll();
-        if (status === "disposed") return emit([...settled, ...events]);
-        status = "idle";
-        emit([...settled, ...events, { type: "session.status", status: "idle" }]);
-      };
-      const failed = (error) => {
-        if (!isAcpAuthRequired(error)) return finish(translator.promptFailed(errorText3(error)));
-        authentication?.required();
-        const message = acpText(host.locale(), authentication === void 0 ? "auth-open-required" : "auth-required");
-        finish([...translator.promptFailed(message), { type: "notice", level: "error", text: message }]);
-      };
-      void connection.request("session/prompt", { sessionId, prompt }, (result) => finish(translator.promptEnd(result)), failed).catch((error) => {
-        if (!finished) failed(error);
-      });
+      dispatchPrompt(prompt);
       emit(started);
       return { accepted: true };
     },
@@ -29223,6 +29376,9 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     },
     async dispose() {
       clearCancel();
+      inflightPrompts.clear();
+      latestPromptToken = null;
+      carriedUsage = void 0;
       discovery.connections?.delete(connection);
       if (status !== "disposed") {
         authentication?.dispose();

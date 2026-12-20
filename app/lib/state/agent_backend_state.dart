@@ -548,9 +548,9 @@ class AgentChatView {
   bool get isBypassMode => agentModeIsBypass(mode);
   bool get syntheticBypass => isBypassMode && (transcript.syntheticBypass || capabilities.syntheticBypass);
 
-  /// True when the backend officially accepts mid-turn steering without
-  /// waiting for the current turn to end (Claude, Codex, MiniMax Code, Pi).
-  /// Antigravity (`acp:agy`) strictly stays false (zero intrusion).
+  /// True when the backend officially accepts mid-turn steering directly into
+  /// the active turn (Claude, Codex, Antigravity official concurrent ACP prompt,
+  /// MiniMax Code `mcode/session/steer`, Pi `_session/steering`).
   bool get nativeSteersWhileRunning => capabilities.steer || !backendId.startsWith('acp:');
 
   /// A message sent while a turn runs waits for it: in the agent's own queue,

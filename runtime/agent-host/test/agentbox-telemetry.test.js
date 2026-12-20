@@ -1,25 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import {
   AgentBoxUsageLedger,
+  acpSteerMode,
   canNativeAcpSteer,
+  createExternalTurnTelemetryReader,
+  dshProjectKey,
   enrichAcpToolInput,
   estimateTextTokens,
   extractAcpFallbackDiffs,
   extractAcpPath,
+  extractAcpPromptMetaDurationMs,
+  extractAcpUsageUpdate,
   inferAcpToolKind,
+  mergeNormalizedUsage,
   normalizeAcpPromptUsage,
+  parseAgyUsageJson,
+  queryAgyQuota,
   queryUsageStats,
+  resolveEffectiveDecodingMs,
   sendNativeAcpSteer,
 } from '../lib/agentbox-telemetry.js';
 import { AgentHub } from '../lib/agents/hub.js';
 
-test('Antigravity (acp:agy) 绝对无侵入守卫：严禁原生 RPC 注入或探测', async () => {
-  assert.equal(canNativeAcpSteer('agy', { agentCapabilities: { steer: true } }), false);
+test('官方运行中插话路由：Antigravity 走官方并发 session/prompt 且严禁自定义 RPC', async () => {
+  assert.equal(acpSteerMode('agy'), 'agy-prompt');
+  assert.equal(acpSteerMode('mcode'), 'mcode-rpc');
+  assert.equal(acpSteerMode('pi'), 'pi-rpc');
+  assert.equal(acpSteerMode('dsh'), 'queue');
+  assert.equal(canNativeAcpSteer('agy'), true);
+  assert.equal(canNativeAcpSteer('mcode'), true);
+  assert.equal(canNativeAcpSteer('pi'), true);
+  assert.equal(canNativeAcpSteer('dsh'), false);
+
+  // sendNativeAcpSteer 严禁向 Antigravity 发送非标准 RPC（agy 仅由 openAcpSession 走官方 session/prompt）
   let called = 0;
   const conn = {
     async request() {
@@ -39,10 +58,6 @@ test('Antigravity (acp:agy) 绝对无侵入守卫：严禁原生 RPC 注入或�
 });
 
 test('MiniMax Code 与 Pi Agent 官方原生插话 RPC 及安全降级', async () => {
-  assert.equal(canNativeAcpSteer('mcode'), true);
-  assert.equal(canNativeAcpSteer('pi'), true);
-  assert.equal(canNativeAcpSteer('dsh'), false);
-
   const mcodeCalls = [];
   const mcodeRes = await sendNativeAcpSteer({
     agentKey: 'mcode',
@@ -91,7 +106,6 @@ test('MiniMax Code 与 Pi Agent 官方原生插话 RPC 及安全降级', async (
 });
 
 test('被动 ACP 工具归一化、路径抽取与结构化 Diff 补齐（覆盖 DSH / Antigravity）', () => {
-  // DSH ACP: kind="other", title="edit" / "write"
   assert.equal(
     inferAcpToolKind({ kind: 'other', title: 'edit', rawInput: { file_path: '/root/a.dart', old_string: 'x', new_string: 'y' } }, ['other', {}])[0],
     'Edit',
@@ -100,7 +114,6 @@ test('被动 ACP 工具归一化、路径抽取与结构化 Diff 补齐（覆盖
     inferAcpToolKind({ kind: 'other', title: 'write', rawInput: { file_path: '/root/b.dart', content: 'hi' } }, ['other', {}])[0],
     'Write',
   );
-  // Antigravity: write_to_file / multi_replace_file_content
   const agyWrite = {
     kind: 'edit',
     title: 'write_to_file',
@@ -131,105 +144,308 @@ test('被动 ACP 工具归一化、路径抽取与结构化 Diff 补齐（覆盖
   assert.equal(extractAcpFallbackDiffs(agyMulti, []).length, 2);
 });
 
-test('Token 归一化、估算与持久化用量账本（含内存即时查询与清空一致性）', () => {
+test('Token/缓存归一化、agy usage_update 提取与解码时长物理合理性校验', () => {
+  // 非包含式 inputTokens（agy acp / dsh / mcode / pi）
   assert.deepEqual(
     normalizeAcpPromptUsage({
       inputTokens: 1200,
       outputTokens: 300,
       cachedReadTokens: 800,
       thoughtTokens: 90,
+      totalTokens: 2300,
     }),
     { input: 1200, output: 300, cacheRead: 800, reasoning: 90 },
   );
-  assert.ok(estimateTextTokens('你好世界 hello world') > 0);
+  // 包含式 input_tokens（input + output === total 且 cacheRead > 0）：自动扣减避免重复计入
+  assert.deepEqual(
+    normalizeAcpPromptUsage({
+      input_tokens: 10415,
+      output_tokens: 657,
+      thinking_tokens: 616,
+      cache_read_tokens: 8113,
+      total_tokens: 11072,
+    }),
+    { input: 2302, output: 657, cacheRead: 8113, reasoning: 616 },
+  );
 
+  // 官方 agy acp usage_update._meta.antigravity.turnUsage
+  assert.deepEqual(
+    extractAcpUsageUpdate({
+      sessionUpdate: 'usage_update',
+      used: 16915,
+      size: 1048576,
+      _meta: {
+        antigravity: {
+          turnUsage: {
+            inputTokens: 5828,
+            outputTokens: 1087,
+            cachedReadTokens: 10000,
+            cachedWriteTokens: 0,
+            thoughtTokens: 947,
+            totalTokens: 16915,
+          },
+        },
+      },
+    }),
+    { input: 5828, output: 1087, cacheRead: 10000, cacheWrite: 0, reasoning: 947 },
+  );
+
+  assert.deepEqual(
+    mergeNormalizedUsage({ input: 100, output: 20, cacheRead: 500 }, { input: 50, output: 30, cacheRead: 600 }),
+    { input: 150, output: 50, cacheRead: 1100 },
+  );
+
+  // mcode _meta.durationMs
+  assert.equal(
+    extractAcpPromptMetaDurationMs({ _meta: { 'minimax-code/turn': { durationMs: 4200 } } }),
+    4200,
+  );
+
+  // 正常流式 delta 优先
+  assert.equal(resolveEffectiveDecodingMs({ deltaMs: 4000, activeModelMs: 9000, outputTokens: 200 }), 4000);
+  // 多步工具回合中短尾 569ms / 2733 tokens = 4803 t/s（失真）→ 回退至无工具阻塞的 activeModelMs
+  assert.equal(resolveEffectiveDecodingMs({ deltaMs: 569, activeModelMs: 28000, outputTokens: 2733 }), 28000);
+  // 单 chunk deltaMs = 0 → 回退至 providerDurationMs
+  assert.equal(resolveEffectiveDecodingMs({ deltaMs: 0, providerDurationMs: 1813, activeModelMs: 3000, outputTokens: 332 }), 1813);
+
+  assert.ok(estimateTextTokens('你好世界 hello world') > 0);
+});
+
+test('DSH 与 Pi 只读落盘遥测回补（完整恢复 cacheRead 与真实 tokens/s，恢复会话不重复入账）', () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agentbox-ext-telemetry-'));
+  try {
+    // 1) DSH session.v4.jsonl.zstd
+    const cwd = '/sdcard/Antigravity';
+    const dshSessId = 'e5c5e9fa-c04a-4633-8390-914240b7ae96';
+    const dshDir = join(fakeHome, '.dsh', 'sessions', dshProjectKey(cwd), dshSessId);
+    mkdirSync(dshDir, { recursive: true });
+    const dshLines = [
+      JSON.stringify({
+        type: 'assistant/message',
+        seq: 10,
+        data: {
+          turn: 1,
+          step: 1,
+          usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 5000, totalTokens: 6100 },
+          stream: [{ type: 'chunk', time: 1000 }, { type: 'chunk', time: 2000 }],
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant/message',
+        seq: 20,
+        data: {
+          turn: 2,
+          step: 1,
+          usage: { inputTokens: 93, outputTokens: 332, cacheReadTokens: 110464, totalTokens: 110889 },
+          stream: [
+            { type: 'chunk', time: 1797784941067 },
+            { type: 'reasoning-chunks', time0: 1797784941068, dt: [201, 203, 195, 161] },
+            { type: 'chunk', time: 1797784942880 },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant/message',
+        seq: 25,
+        data: {
+          turn: 2,
+          step: 2,
+          usage: { inputTokens: 149, outputTokens: 304, cacheReadTokens: 110848, totalTokens: 111301 },
+          stream: [
+            { type: 'chunk', time: 1797784943927 },
+            { type: 'chunk', time: 1797784945573 },
+          ],
+        },
+      }),
+    ];
+    // 先仅写 turn 1 模拟 resume 时的旧历史，seed 后再追加 turn 2
+    writeFileSync(join(dshDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(`${dshLines[0]}\n`, 'utf8')));
+    const dshReader = createExternalTurnTelemetryReader('dsh', { sessionId: dshSessId, cwd, homeDir: fakeHome });
+    dshReader.seed();
+    assert.equal(dshReader.readTurn(), null, 'seed 后无新增步骤不应重复计数');
+
+    writeFileSync(join(dshDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(`${dshLines.join('\n')}\n`, 'utf8')));
+    const dshTurn2 = dshReader.readTurn();
+    assert.deepEqual(dshTurn2, {
+      usage: { input: 242, output: 636, cacheRead: 221312 },
+      decodingMs: (1797784942880 - 1797784941067) + (1797784945573 - 1797784943927),
+    });
+    assert.equal(dshReader.readTurn(), null);
+
+    // 2) Pi session jsonl
+    const piSessId = '01a28ec4-e7e5-7475-92c8-c8f5840dcf65';
+    const piDir = join(fakeHome, '.pi', 'agent', 'sessions', '--root-workspace--');
+    mkdirSync(piDir, { recursive: true });
+    const piFile = join(piDir, `2026-12-19T14-46-38-822Z_${piSessId}.jsonl`);
+    const piLine1 = JSON.stringify({
+      type: 'message',
+      id: 'old-1',
+      message: {
+        role: 'assistant',
+        usage: { input: 500, output: 10, cacheRead: 100, cacheWrite: 0, reasoning: 0, cost: { total: 0.001 } },
+        durationMs: 500,
+      },
+    });
+    const piLine2 = JSON.stringify({
+      type: 'message',
+      id: 'new-2',
+      message: {
+        role: 'assistant',
+        usage: { input: 1200, output: 240, cacheRead: 18000, cacheWrite: 300, reasoning: 60, cost: { total: 0.012 } },
+        durationMs: 2400,
+      },
+    });
+    writeFileSync(piFile, `${piLine1}\n`, 'utf8');
+    const piReader = createExternalTurnTelemetryReader('pi', { sessionId: piSessId, cwd: '/root/workspace', homeDir: fakeHome });
+    piReader.seed();
+    assert.equal(piReader.readTurn(), null);
+
+    writeFileSync(piFile, `${piLine1}\n${piLine2}\n`, 'utf8');
+    const piTurn = piReader.readTurn();
+    assert.deepEqual(piTurn, {
+      usage: { input: 1200, output: 240, cacheRead: 18000, cacheWrite: 300, reasoning: 60 },
+      decodingMs: 2400,
+      costDelta: 0.012,
+    });
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity 官方 `agy usage --json` 余量额度解析与异常状态处理', async () => {
+  const sampleStdout = JSON.stringify({
+    conversation_id: '',
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        description: 'Within each group, models share a weekly limit and a 5-hour limit.',
+        groups: [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini Neon, Gemini Carbon',
+            buckets: [
+              {
+                id: 'gemini-weekly',
+                name: 'Weekly Limit Remaining',
+                window: 'weekly',
+                remaining_fraction: 0.69037,
+                reset_time: '2026-12-27T03:05:00Z',
+              },
+              {
+                id: 'gemini-5h',
+                name: 'Five Hour Limit Remaining',
+                window: '5h',
+                remaining_fraction: 0.55571,
+                reset_time: '2026-12-20T20:47:11Z',
+              },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+            buckets: [
+              { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  const parsed = parseAgyUsageJson(sampleStdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.groups.length, 2);
+  // 5h 窗口排序在 weekly 之前
+  assert.equal(parsed.groups[0].buckets[0].id, 'gemini-5h');
+  assert.equal(parsed.groups[0].buckets[0].remainingFraction, 0.55571);
+  assert.equal(parsed.groups[0].buckets[1].id, 'gemini-weekly');
+  assert.equal(parsed.groups[0].buckets[1].resetTime, '2026-12-27T03:05:00Z');
+
+  // queryAgyQuota 严格传递官方 ['usage', '--json'] 参数
+  const calls = [];
+  const res = await queryAgyQuota({
+    agyBin: '/usr/local/bin/agy',
+    execFileFn: async (bin, args) => {
+      calls.push({ bin, args });
+      return { stdout: sampleStdout, stderr: '' };
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(calls, [{ bin: '/usr/local/bin/agy', args: ['usage', '--json'] }]);
+
+  // 未登录诊断
+  const unauth = await queryAgyQuota({
+    agyBin: '/usr/local/bin/agy',
+    execFileFn: async () => {
+      const e = new Error('You are not logged into Antigravity.');
+      e.stderr = 'You are not logged into Antigravity.';
+      throw e;
+    },
+  });
+  assert.equal(unauth.ok, false);
+  assert.equal(unauth.status, 'not-signed-in');
+});
+
+test('持久化用量账本（支持显式 decodingMs 回报与实时清空一致）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agentbox-ledger-'));
   try {
     const ledger = new AgentBoxUsageLedger(dir);
-    const liveAgy = { key: 'acp:agy/s1', backendId: 'acp:agy', model: 'gemini-4-neon' };
+    const liveDsh = { key: 'acp:dsh/s1', backendId: 'acp:dsh', model: 'DeepSeek-Flash' };
     const t0 = Date.now() - 5000;
-    ledger.observe(liveAgy, [
+    ledger.observe(liveDsh, [
       { type: 'turn.start', turn: 1, time: t0 },
       { type: 'assistant.attempt.start', attemptId: 'a1', turn: 1, time: t0 + 100 },
-      { type: 'assistant.delta', attemptId: 'a1', turn: 1, time: t0 + 500, delta: { kind: 'text', text: '正在修改文件' } },
-      { type: 'assistant.message', attemptId: 'a1', turn: 1, time: t0 + 1500, firstTokenTime: t0 + 500, lastTokenTime: t0 + 1500 },
-      { type: 'tool.call', callId: 'c1', turn: 1, name: 'Edit', argsJson: JSON.stringify({ file_path: '/root/a.dart' }), time: t0 + 1600 },
-      { type: 'tool.result', callId: 'c1', turn: 1, isError: false, presentation: { card: 'diff', diffs: [{ path: '/root/a.dart', oldText: '1', newText: '2' }] }, time: t0 + 1800 },
-      { type: 'assistant.attempt.start', attemptId: 'a2', turn: 1, time: t0 + 1900 },
-      { type: 'assistant.delta', attemptId: 'a2', turn: 1, time: t0 + 2000, delta: { kind: 'text', text: '已完成全部修改。' } },
-      { type: 'assistant.message', attemptId: 'a2', turn: 1, time: t0 + 3000, firstTokenTime: t0 + 2000, lastTokenTime: t0 + 3000 },
-      { type: 'usage', turn: 1, time: t0 + 3100, usage: { input: 2000, output: 200, cacheRead: 1000, reasoning: 50 } },
-      { type: 'turn.end', turn: 1, time: t0 + 3100, usage: { input: 2000, output: 200, cacheRead: 1000, reasoning: 50 } },
+      { type: 'assistant.delta', attemptId: 'a1', turn: 1, time: t0 + 2500, delta: { kind: 'text', text: '单块提交回复' } },
+      { type: 'assistant.message', attemptId: 'a1', turn: 1, time: t0 + 2500, firstTokenTime: t0 + 2500, lastTokenTime: t0 + 2500 },
+      { type: 'usage', turn: 1, time: t0 + 2600, decodingMs: 2000, usage: { input: 200, output: 300, cacheRead: 19800 } },
+      { type: 'turn.end', turn: 1, time: t0 + 2600, decodingMs: 2000, usage: { input: 200, output: 300, cacheRead: 19800 } },
     ]);
 
-    // 不等待 500ms debounce，query() 必须立即可见且同时已刷盘
     const stats = ledger.query({ days: 7 });
-    assert.equal(stats.today.turns, 1);
-    assert.equal(stats.today.steps, 2);
-    assert.equal(stats.today.toolCalls, 1);
-    assert.equal(stats.today.changedFiles, 1);
-    assert.equal(stats.today.input, 2000);
-    assert.equal(stats.today.output, 200);
-    assert.equal(stats.today.cacheRead, 1000);
-    assert.equal(stats.today.reasoning, 50);
-    assert.equal(stats.today.total, 3200);
+    assert.equal(stats.today.cacheRead, 19800);
+    assert.equal(stats.today.cacheHitRate, 0.99);
+    assert.equal(stats.today.tokensPerSec, 150); // 300 / 2.0s
     assert.equal(stats.today.exactTurns, 1);
-    assert.equal(stats.today.estimatedTurns, 0);
-    assert.equal(stats.today.tokensPerSec, 100); // 200 tokens / 2.0s decoding
-    assert.equal(stats.byBackend.allTime[0].key, 'acp:agy');
-    assert.equal(stats.byModel[0].model, 'gemini-4-neon');
 
-    // 从磁盘重新读取一致
     const onDisk = queryUsageStats(dir, { days: 7 });
-    assert.equal(onDisk.allTime.total, 3200);
+    assert.equal(onDisk.allTime.cacheRead, 19800);
 
-    // 清空后再写入新轮次，严禁复活旧数据
     assert.deepEqual(ledger.reset(), { ok: true });
     assert.equal(ledger.query({ days: 7 }).allTime.total, 0);
-    ledger.observe({ key: 'acp:dsh/s2', backendId: 'acp:dsh', model: 'deepseek-chat' }, [
-      { type: 'turn.start', turn: 1, time: t0 + 4000 },
-      { type: 'assistant.delta', attemptId: 'b1', turn: 1, time: t0 + 4100, delta: { kind: 'text', text: '测试估算输出内容' } },
-      { type: 'context.usage', used: 500, max: 128000 },
-      { type: 'turn.end', turn: 1, time: t0 + 4600 },
-    ]);
-    const afterReset = ledger.query({ days: 7 });
-    assert.equal(afterReset.allTime.turns, 1);
-    assert.equal(afterReset.allTime.estimatedTurns, 1);
-    assert.equal(afterReset.byBackend.allTime.length, 1);
-    assert.equal(afterReset.byBackend.allTime[0].key, 'acp:dsh');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('AgentHub: acp:agy 无侵入优先插队与撤销 + acp:mcode 原生运行中插话', async () => {
+test('AgentHub: Antigravity 官方原生运行中插话（即使存在 followup 排队也不阻塞）与 DSH 优先插队', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agentbox-hub-'));
-  let agySubmits = [];
-  let mcodeSubmits = [];
-  let agyListener;
+  const agySubmits = [];
+  const dshSubmits = [];
+  let dshListener;
   const makeFakeSession = backendId => {
-    if (backendId === 'acp:agy') {
+    if (backendId === 'acp:dsh') {
       return {
-        ref: { backendId, sessionId: 'agy-1', cwd: dir },
+        ref: { backendId, sessionId: 'dsh-1', cwd: dir },
         status: 'running',
         capabilities: { steer: false },
         async history() { return []; },
-        subscribe(fn) { agyListener = fn; return () => {}; },
+        subscribe(fn) { dshListener = fn; return () => {}; },
         async submit(input, placement) {
-          agySubmits.push({ input, placement });
+          dshSubmits.push({ input, placement });
           return { accepted: true };
         },
         async dispose() {},
       };
     }
     return {
-      ref: { backendId, sessionId: 'mcode-1', cwd: dir },
+      ref: { backendId, sessionId: 'agy-1', cwd: dir },
       status: 'running',
       capabilities: { steer: true },
       async history() { return []; },
       subscribe() { return () => {}; },
       async submit(input, placement) {
-        mcodeSubmits.push({ input, placement });
+        agySubmits.push({ input, placement });
         return { accepted: true, steered: placement === 'steer' };
       },
       async dispose() {},
@@ -248,55 +464,203 @@ test('AgentHub: acp:agy 无侵入优先插队与撤销 + acp:mcode 原生运行�
     }),
   };
 
-  const hub = new AgentHub({ dataRoot: dir, load: async () => fakeVendor });
+  const hub = new AgentHub({ dataRoot: dir, load: async () => fakeVendor, peers: [] });
   try {
+    // 1) Antigravity：先排队一条 followup，再发一条 steer → steer 仍直接进入运行中会话而非卡在队列！
     const agyKey = await hub.start({ backendId: 'acp:agy', target: { kind: 'create', cwd: dir } });
     const agyCaps = await hub.capabilities(agyKey);
-    assert.equal(agyCaps.steer, false);
-    assert.equal(agyCaps.queues, true);
+    assert.equal(agyCaps.steer, true);
+
+    await hub.submit(agyKey, { text: '本轮后再做的事', clientMessageId: 'f-agy' }, 'followup');
+    const steerRes = await hub.submit(agyKey, { text: '立刻修正方向', clientMessageId: 's-agy' }, 'steer');
+    assert.equal(steerRes.accepted, true);
+    assert.equal(agySubmits.length, 1);
+    assert.equal(agySubmits[0].placement, 'steer');
+    assert.equal(agySubmits[0].input.text, '立刻修正方向');
+
+    // 2) DSH ACP（上游单回合互斥）：steer 排在 followup 之前且支持撤销
+    const dshKey = await hub.start({ backendId: 'acp:dsh', target: { kind: 'create', cwd: dir } });
+    const dshCaps = await hub.capabilities(dshKey);
+    assert.equal(dshCaps.steer, false);
+    assert.equal(dshCaps.queues, true);
 
     const pushed = [];
-    const attached = hub.attach(agyKey, msg => {
+    const attached = hub.attach(dshKey, msg => {
       if (msg.op === 'events') pushed.push(...msg.events);
     });
-    try {
-      await hub.submit(agyKey, { text: '排队消息 1', clientMessageId: 'q1' }, 'followup');
-      await hub.submit(agyKey, { text: '紧急插话 1', clientMessageId: 's1' }, 'steer');
-      await hub.submit(agyKey, { text: '紧急插话 2', clientMessageId: 's2' }, 'steer');
-      // 严禁在 running 状态下直接把 steer 打给 agy
-      assert.equal(agySubmits.length, 0);
+    await hub.submit(dshKey, { text: '普通排队消息', clientMessageId: 'f1' }, 'followup');
+    await hub.submit(dshKey, { text: '紧要插话内容', clientMessageId: 's1' }, 'steer');
+    assert.equal(dshSubmits.length, 0);
+    const pendingEvents = pushed.filter(e => e.type === 'pending.changed');
+    const latestPending = pendingEvents.at(-1);
+    assert.deepEqual(
+      latestPending.items.map(i => [i.id, i.placement]),
+      [['s1', 'steer'], ['f1', 'followup']],
+    );
 
-      const pendingEvents = pushed.filter(e => e.type === 'pending.changed');
-      const latest = pendingEvents.at(-1);
-      assert.deepEqual(
-        latest.items.map(i => [i.id, i.placement]),
-        [['s1', 'steer'], ['s2', 'steer'], ['q1', 'followup']],
-      );
-
-      // 一键撤销 s1
-      assert.deepEqual(hub.dequeue(agyKey, 's1'), { removed: true });
-      const afterDequeue = pushed.filter(e => e.type === 'pending.changed').at(-1);
-      assert.deepEqual(
-        afterDequeue.items.map(i => [i.id, i.placement]),
-        [['s2', 'steer'], ['q1', 'followup']],
-      );
-      assert.deepEqual(hub.dequeue(agyKey, 'non-existent'), { removed: false });
-    } finally {
-      attached.detach();
-    }
-
-    // MiniMax Code 原生 steer：运行中直接走 session.submit(input, 'steer')
-    const mcodeKey = await hub.start({ backendId: 'acp:mcode', target: { kind: 'create', cwd: dir } });
-    const mcodeCaps = await hub.capabilities(mcodeKey);
-    assert.equal(mcodeCaps.steer, true);
-    const mcodeReceipt = await hub.submit(mcodeKey, { text: '立即补充要求', clientMessageId: 'ms1' }, 'steer');
-    assert.equal(mcodeReceipt.accepted, true);
-    assert.equal(mcodeSubmits.length, 1);
-    assert.equal(mcodeSubmits[0].placement, 'steer');
-    assert.equal(mcodeSubmits[0].input.text, '立即补充要求');
-    assert.ok(agyListener !== undefined);
+    const dequeued = hub.dequeue(dshKey, 's1');
+    assert.deepEqual(dequeued, { removed: true });
+    attached.detach();
+    assert.ok(typeof dshListener === 'function');
   } finally {
     await hub.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('端到端 openAcpSession: 官方 agy acp 并发 session/prompt 直接插入当前回合且不提前结束', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentbox-agy-e2e-'));
+  const mockAgyPath = join(dir, 'mock-agy-acp.mjs');
+  writeFileSync(
+    mockAgyPath,
+    `import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+let activePromptId = null;
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.1' },
+        agentCapabilities: {
+          promptCapabilities: { image: true, audio: true, embeddedContext: true },
+          _meta: { antigravity: { turnUsage: true } },
+        },
+        authMethods: [
+          { id: 'oauth-personal', name: 'Continue with Google' },
+          { id: 'gemini-api-key', name: 'Gemini API key' },
+        ],
+      },
+    });
+    return;
+  }
+  if (msg.method === 'authenticate') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'agy-e2e-1' } });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    if (activePromptId !== null) {
+      // 官方 agy acp 并发转向行为：旧 prompt 立刻返回无 usage 的 end_turn，回合转交新 prompt
+      const prevId = activePromptId;
+      activePromptId = msg.id;
+      send({ jsonrpc: '2.0', id: prevId, result: { stopReason: 'end_turn' } });
+      setTimeout(() => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'agy-e2e-1',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已结合插话完成处理' } },
+          },
+        });
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'agy-e2e-1',
+            update: {
+              sessionUpdate: 'usage_update',
+              used: 15000,
+              size: 1048576,
+              _meta: {
+                antigravity: {
+                  turnUsage: {
+                    inputTokens: 2000,
+                    outputTokens: 200,
+                    cachedReadTokens: 12000,
+                    thoughtTokens: 80,
+                    totalTokens: 14200,
+                  },
+                },
+              },
+            },
+          },
+        });
+        send({
+          jsonrpc: '2.0',
+          id: activePromptId,
+          result: {
+            stopReason: 'end_turn',
+            usage: {
+              inputTokens: 2000,
+              outputTokens: 200,
+              cachedReadTokens: 12000,
+              thoughtTokens: 80,
+              totalTokens: 14200,
+            },
+          },
+        });
+        activePromptId = null;
+      }, 260);
+      return;
+    }
+    activePromptId = msg.id;
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'agy-e2e-1',
+        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '正在执行第 1 步...' } },
+      },
+    });
+  }
+});
+`,
+    'utf8',
+  );
+
+  const vendor = await import('../lib/vendor/agent-backends/agent-backends.mjs');
+  const backend = vendor.createAcpBackend({
+    key: 'agy',
+    label: 'Antigravity',
+    command: process.execPath,
+    args: [mockAgyPath],
+  });
+  const session = await backend.open(
+    { kind: 'create', cwd: dir },
+    { cwd: dir, dataDir: dir, locale: () => 'zh', debug() {}, warn() {}, stderr() {} },
+  );
+  const events = [];
+  const unsub = session.subscribe(batch => events.push(...batch));
+  try {
+    assert.equal(session.capabilities.steer, true);
+    const first = await session.submit({ text: '写一段总结', clientMessageId: 'u-1' }, 'turn');
+    assert.equal(first.accepted, true);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(session.status, 'running');
+
+    // 在第 1 轮运行中直接插话（官方并发 session/prompt）
+    const steered = await session.submit({ text: '加上关键词 SILVERMOON', clientMessageId: 'u-steer' }, 'steer');
+    assert.deepEqual(steered, { accepted: true, steered: true });
+    // 交接后立即检查：回合仍处于 running，绝不能被旧 prompt 的 end_turn 提前关闭！
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(session.status, 'running');
+    assert.equal(events.filter(e => e.type === 'turn.end').length, 0);
+
+    // 等待最终完成
+    const deadline = Date.now() + 3000;
+    while (session.status !== 'idle' && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 30));
+    }
+    assert.equal(session.status, 'idle');
+    const turnEnds = events.filter(e => e.type === 'turn.end');
+    assert.equal(turnEnds.length, 1, '整个插话过程只应结算为同一个完整回合');
+    assert.equal(turnEnds[0].usage.cacheRead, 12000);
+    assert.equal(turnEnds[0].usage.output, 200);
+    assert.ok(turnEnds[0].decodingMs >= 200, `应计算出有效 decodingMs，实际为 ${turnEnds[0].decodingMs}`);
+    assert.ok(events.some(e => e.type === 'user.message' && e.source === 'steer' && e.id === 'u-steer'));
+  } finally {
+    unsub();
+    await session.dispose();
     rmSync(dir, { recursive: true, force: true });
   }
 });

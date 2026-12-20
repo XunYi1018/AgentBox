@@ -36,6 +36,7 @@ import '../../common/segmented_pill.dart';
 import '../../common/sheet_title_bar.dart';
 import '../../common/smooth_size.dart';
 import '../../ecosystem/agent_usage_ledger_card.dart';
+import '../../ecosystem/agy_quota_card.dart';
 import '../../features/feature_format.dart' show formatWhen;
 import '../../providers/provider_widgets.dart' show FormSmallButton;
 import '../../remote/agent_context_tuning_sheet.dart';
@@ -168,7 +169,12 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
       _,
       now,
     ) {
-      if (!now.$2 && !now.$3) unawaited(_readUsage());
+      if (!now.$2 && !now.$3) {
+        unawaited(_readUsage());
+        if (ref.read(agentChatProvider).backendId == 'acp:agy') {
+          ref.invalidate(agyQuotaProvider);
+        }
+      }
     });
     final view = ref.watch(agentChatProvider);
     final transcript = view.transcript;
@@ -277,6 +283,10 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
             ),
           ],
         ),
+        if (view.backendId == 'acp:agy') ...[
+          const SizedBox(height: 16),
+          AgyQuotaCard(inset: widget.inset),
+        ],
         if (transcript.rateLimits.isNotEmpty) ...[
           const SizedBox(height: 16),
           SheetSectionLabel(l10n.agentControlLimits, inset: widget.inset),
@@ -536,6 +546,7 @@ class _SessionTokenCard extends StatelessWidget {
       if (steps > 0) '$steps 步',
       if (files > 0) '改动 $files 个文件',
       if (usage.reasoning > 0) '思考 ${formatTokens(usage.reasoning)}',
+      if (usage.cacheRead > 0) '缓存读取 ${formatTokens(usage.cacheRead)}',
       if (usage.cacheWrite > 0) l10n.activityUsageCacheWriteTokens(formatTokens(usage.cacheWrite)),
       if (cost case final c?) '${l10n.agentControlCost} ${agentMoney(c)}',
       if (hasEstimated && !hasExact)

@@ -507,6 +507,7 @@ class AgentTranscript {
           usage: usage,
           firstToken: asEpochMs(event['firstTokenTime']),
           lastToken: asEpochMs(event['lastTokenTime']),
+          decodingMs: asInt(event['decodingMs']),
           model: asString(event['model']) ?? model,
           turnLevel: event['step'] == null,
         );
@@ -677,6 +678,7 @@ class AgentTranscript {
         usage: usage,
         firstToken: asEpochMs(event['firstTokenTime']),
         lastToken: asEpochMs(event['lastTokenTime']),
+        decodingMs: asInt(event['decodingMs']),
         model: model,
         turnLevel: true,
       );
@@ -1571,6 +1573,7 @@ class _Turn {
     required TokenUsage? usage,
     DateTime? firstToken,
     DateTime? lastToken,
+    int? decodingMs,
     String? model,
     bool turnLevel = false,
   }) {
@@ -1594,10 +1597,12 @@ class _Turn {
       final endTime = target.end ?? time;
       DateTime? effFirst = target.firstToken ?? firstToken;
       DateTime? effLast = target.lastToken ?? lastToken ?? (effFirst != null ? endTime : null);
-      // When a single turn-level usage covers multiple model attempts in this turn,
-      // sum only their actual decoding windows (excluding tool execution gaps) so
-      // `tracesTokensPerSecond` computes true decoding tokens/s.
-      if (turnLevel && unattributed.length > 1) {
+      if (turnLevel && decodingMs != null && decodingMs >= 200) {
+        // 优先采用后端经过真实流式时长/落盘回补/物理上限校验的回合解码时长，
+        // 彻底避免单 chunk 导致的 0ms（tokens/s 显示 —）或多步工具回合的短尾虚高速率。
+        effLast = endTime;
+        effFirst = endTime.subtract(Duration(milliseconds: decodingMs));
+      } else if (turnLevel && unattributed.length > 1) {
         var totalDecodingMs = 0;
         for (final i in unattributed) {
           final d = spans[i].decoding;
@@ -1618,7 +1623,12 @@ class _Turn {
       );
       return;
     }
-    final effLast = lastToken ?? (firstToken != null ? time : null);
+    final effLast = decodingMs != null && decodingMs >= 200
+        ? time
+        : (lastToken ?? (firstToken != null ? time : null));
+    final effFirst = decodingMs != null && decodingMs >= 200
+        ? time.subtract(Duration(milliseconds: decodingMs))
+        : firstToken;
     spans.add(
       TraceSpan(
         kind: TraceKind.model,
@@ -1626,7 +1636,7 @@ class _Turn {
         seq: seq,
         start: _boundary,
         end: time,
-        firstToken: firstToken,
+        firstToken: effFirst,
         lastToken: effLast,
         usage: usage,
         model: model,

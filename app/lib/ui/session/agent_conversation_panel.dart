@@ -67,6 +67,7 @@ import '../common/sheet_title_bar.dart';
 import '../common/side_insets.dart';
 import '../common/status_dot.dart' show StatusTone;
 import '../common/think_glyph.dart';
+import '../ecosystem/agy_quota_card.dart';
 import '../remote/agent_live_card.dart' show endAgentSessionsWithNotice;
 import '../remote/agent_settings_page.dart';
 import '../remote/channels/agent_channel_sheet.dart';
@@ -666,6 +667,9 @@ class _Basics extends ConsumerWidget {
     final backendInfo = ref.watch(
       agentBackendsProvider.select((s) => s.value?.backends.where((b) => b.id == view.backendId).firstOrNull),
     );
+    final agyQuotaSummary = view.backendId == 'acp:agy'
+        ? agyQuotaCompactSummary(ref.watch(agyQuotaProvider).value)
+        : null;
     VoidCallback sheet(Future<void> Function(BuildContext context) show) =>
         () => unawaited(show(context));
     return LayoutBuilder(
@@ -733,6 +737,14 @@ class _Basics extends ConsumerWidget {
                 title: l10n.agentControlMode,
                 value: mode ?? l10n.commonDefault,
                 onTap: modeOptions.isNotEmpty ? sheet(showAgentModeSheet) : null,
+              ),
+            if (view.backendId == 'acp:agy')
+              setting(
+                key: const ValueKey('agent-overview-agy-quota'),
+                icon: AppIcons.chart,
+                title: 'Antigravity 余量额度',
+                value: agyQuotaSummary ?? '点击查看',
+                onTap: sheet(showAgentUsageSheet),
               ),
             if (limit != null)
               setting(

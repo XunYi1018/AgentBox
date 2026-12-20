@@ -43,6 +43,7 @@ import '../common/page_hero.dart';
 import '../common/risk_notice.dart';
 import '../common/status_chip.dart';
 import '../common/think_glyph.dart';
+import '../ecosystem/agy_quota_card.dart';
 import '../features/feature_widgets.dart';
 import '../features/schedule_editor/schedule_pickers.dart';
 import '../providers/provider_widgets.dart' show ProviderDot;
@@ -459,6 +460,10 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
                 ],
               ),
               gap,
+              if (_id == 'acp:agy') ...[
+                const AgyQuotaCard(inset: 16, asListCard: true),
+                gap,
+              ],
               _NewChatDefaults(backendId: _id, label: backend.label),
               AgentInventoryCard(backendId: _id),
               ListPageCard(

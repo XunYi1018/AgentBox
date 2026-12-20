@@ -76,6 +76,40 @@ void main() {
             'agyRollbackAvailable': false,
             'clis': const <Object?>[],
           }));
+      } else if (req.uri.path == '/dsh-go/v1/ecosystem/agy-quota' && req.method == 'GET') {
+        seenCheckLatest = req.uri.queryParameters['refresh'];
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'ok': true,
+            'status': 'ok',
+            'fetchedAt': 1797785000000,
+            'cached': false,
+            'description': 'Models share weekly and 5h limits.',
+            'groups': [
+              {
+                'name': 'Gemini Models',
+                'description': 'Gemini Neon, Gemini Carbon',
+                'buckets': [
+                  {
+                    'id': 'gemini-5h',
+                    'name': 'Five Hour Limit Remaining',
+                    'window': '5h',
+                    'remainingFraction': 0.56,
+                    'resetTime': '2026-12-20T20:47:11Z',
+                  },
+                  {
+                    'id': 'gemini-weekly',
+                    'name': 'Weekly Limit Remaining',
+                    'window': 'weekly',
+                    'remainingFraction': 0.69,
+                    'resetTime': '2026-12-27T03:05:00Z',
+                  },
+                ],
+              },
+            ],
+          }));
       } else {
         req.response
           ..statusCode = 404
@@ -129,5 +163,14 @@ void main() {
     await client.cliCenterStatus(checkLatest: true);
     expect(seenPath, '/dsh-go/v1/ecosystem/cli/status');
     expect(seenCheckLatest, '1');
+
+    final quota = await client.getAgyQuota(refresh: true);
+    expect(seenPath, '/dsh-go/v1/ecosystem/agy-quota');
+    expect(seenCheckLatest, '1');
+    expect(quota.ok, isTrue);
+    expect(quota.hasBuckets, isTrue);
+    expect(quota.groups.single.name, 'Gemini Models');
+    expect(quota.groups.single.buckets.first.remainingFraction, closeTo(0.56, 0.001));
+    expect(quota.groups.single.buckets.first.resetTime, isNotNull);
   });
 }

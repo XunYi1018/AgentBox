@@ -8,7 +8,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { queryUsageStats, resetUsageStats } from './agentbox-telemetry.js';
+import { queryAgyQuota, queryUsageStats, resetUsageStats } from './agentbox-telemetry.js';
 
 const execFileAsync = promisify(execFile);
 const MCODE_MARKET_TTL_MS = 6 * 60 * 60 * 1000;
@@ -808,16 +808,11 @@ async function togglePlugin({ agent, id, enabled, env, dataRoot }) {
   if (!id || typeof id !== 'string') throw new Error('plugin id is required');
 
   if (target === 'acp:agy') {
+    // 严格仅走官方 `agy plugin enable/disable`，不私自篡改 ~/.gemini/config/config.json。
     const action = enabled ? 'enable' : 'disable';
     const r = await runCli('agy', ['plugin', action, id], { env, timeout: 30_000 });
-    // 同时保证 ~/.gemini/config/config.json 同步落盘（内置插件如 swarm 依赖此开关）
-    const configPath = join(home(), '.gemini', 'config', 'config.json');
-    const config = await readJsonSafe(configPath, {});
-    const plugins = config?.plugins && typeof config.plugins === 'object' ? { ...config.plugins } : {};
-    plugins[id] = { ...(plugins[id] && typeof plugins[id] === 'object' ? plugins[id] : {}), enabled: Boolean(enabled) };
-    await writeJsonAtomic(configPath, { ...config, plugins });
-    if (!r.ok && !existsSync(join(home(), '.gemini', 'antigravity-cli', 'builtin', 'plugins', id))) {
-      // 用户插件若 CLI 明确报非“未找到”错误也保留 config.json 生效
+    if (!r.ok) {
+      throw new Error((r.stderr || r.stdout || `agy plugin ${action} ${id} failed`).trim());
     }
     return listAgyPlugins(env);
   }
@@ -1210,21 +1205,25 @@ async function listSkills(dataRoot, filterScope = 'all', env = process.env) {
     }
   }
 
-  // 2) 各 Agent 内置 Skills（Antigravity ~/.gemini/antigravity-cli/builtin/skills + MiniMax ~/.minimax/.builtin-skills）
+  // 2) 各 Agent 内置 Skills（Antigravity ~/.gemini/antigravity-cli/builtin/skills 保持严格只读 + MiniMax ~/.minimax/.builtin-skills）
   for (const src of BUILTIN_SKILL_SOURCES) {
     if (!scopeSet.has(src.scope)) continue;
+    const isAgyBuiltin = src.scope === 'acp:agy';
     await scanSkillsFromDir({
       dir: join(home(), ...src.activeRel), enabled: true,
       scopeId: src.scope, scopeLabel: src.scopeLabel,
-      origin: 'builtin', originLabel: '内置', editable: true, removable: false, toggleable: true,
+      origin: 'builtin', originLabel: isAgyBuiltin ? '官方内置（只读）' : '内置',
+      editable: !isAgyBuiltin, removable: false, toggleable: !isAgyBuiltin,
       metaStore, items, seen,
     });
-    await scanSkillsFromDir({
-      dir: join(home(), ...src.disabledRel), enabled: false,
-      scopeId: src.scope, scopeLabel: src.scopeLabel,
-      origin: 'builtin', originLabel: '内置', editable: true, removable: false, toggleable: true,
-      metaStore, items, seen,
-    });
+    if (!isAgyBuiltin) {
+      await scanSkillsFromDir({
+        dir: join(home(), ...src.disabledRel), enabled: false,
+        scopeId: src.scope, scopeLabel: src.scopeLabel,
+        origin: 'builtin', originLabel: '内置', editable: true, removable: false, toggleable: true,
+        metaStore, items, seen,
+      });
+    }
   }
 
   // 3) MiniMax Code 已安装插件附带 Skills（直接读取 SQLite + 本地 plugin-cache，零子进程毫秒级响应）
@@ -1331,6 +1330,9 @@ async function toggleSkill(dataRoot, { scope, slug, enabled, origin = 'user', pl
     await togglePlugin({ agent: scope, id: pluginId, enabled: Boolean(enabled), env, dataRoot });
     return listSkills(dataRoot, 'all', env);
   }
+  if (origin === 'builtin' && scope === 'acp:agy') {
+    throw new Error('为保护 Antigravity 官方运行环境完整性，内置 Skill 仅支持只读查看，禁止改动 ~/.gemini/antigravity-cli/builtin');
+  }
   const safe = safeSlug(slug);
   if (!safe) throw new Error('invalid skill slug');
   const { activeDir, disabledDir } = scopeDirs(scope, origin);
@@ -1346,6 +1348,9 @@ async function toggleSkill(dataRoot, { scope, slug, enabled, origin = 'user', pl
 }
 
 async function setSkillLazy(dataRoot, { scope, slug, lazy, origin = 'user' }, env = process.env) {
+  if (origin === 'builtin' && scope === 'acp:agy') {
+    throw new Error('Antigravity 内置 Skill 保持只读，不修改官方内置目录');
+  }
   const safe = safeSlug(slug);
   if (!safe) throw new Error('invalid skill slug');
   const isLazy = Boolean(lazy);
@@ -1370,6 +1375,9 @@ async function setSkillLazy(dataRoot, { scope, slug, lazy, origin = 'user' }, en
 
 async function saveSkill(dataRoot, { scope, slug, name, description, content, enabled = true, lazy = true, origin = 'user' }, env = process.env) {
   const info = scopeInfo(scope);
+  if (origin === 'builtin' && info.id === 'acp:agy') {
+    throw new Error('Antigravity 内置 Skill 保持只读，如需定制请新建用户级 Skill');
+  }
   const safe = safeSlug(slug || name);
   if (!safe) throw new Error('Skill 名称/标识不合法');
   const { activeDir, disabledDir } = scopeDirs(info.id, origin === 'builtin' ? 'builtin' : 'user');
@@ -2133,6 +2141,14 @@ export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error,
           const map = await loadUserMcpServers(dataRoot);
           const synced = await syncMcpToNativeAgents(map);
           send(res, 200, await mcpResponse(synced));
+          return true;
+        }
+
+        // ── Antigravity 官方 CLI 余量额度查询（`agy usage --json`）──
+        if (sub === '/agy-quota' && req.method === 'GET') {
+          const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+          const env = await getEnv();
+          send(res, 200, await queryAgyQuota({ env, refresh }));
           return true;
         }
 

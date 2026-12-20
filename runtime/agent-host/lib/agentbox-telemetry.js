@@ -1,14 +1,25 @@
-// AgentBox Layer-1 无侵入遥测、官方插话适配与跨 Agent 持久化用量账本模块（上游扩展缝）。
+// AgentBox Layer-1 无侵入遥测、官方插话适配、Antigravity 官方额度查询与跨 Agent 持久化用量账本模块（上游扩展缝）。
 //
 // 安全铁律：
-// 1. 严禁对 Antigravity (`acp:agy`) 做任何形式的二进制/脚本修改、提示词注入、MCP 注入或非标准 RPC 探测；
-//    `canNativeAcpSteer('agy')` 恒返回 false，仅通过 Host 侧优先插队队列 + 标准 `session/prompt` 无侵入衔接。
-// 2. 所有步骤、改动文件、tokens/s 与用量统计均来自被动观察标准事件流，不干扰任何 Agent 运行。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+// 1. Antigravity (`acp:agy`) 严禁任何二进制/脚本修改、提示词注入、MCP 注入或非标准私有接口探测；
+//    AgentBox 仅作为纯 UI 交互桥梁，严格调用官方 `agy` CLI 命令与官方 `agy acp` 协议：
+//    - 运行中插话：官方 `agy acp` 文档明确支持的并发 `session/prompt` 转向机制（见 antigravity.google/docs/ide/extensions/acp）；
+//    - 额度查询：官方 `agy usage --json` 子命令（`v1.5.22+`）；
+//    - 用量与缓存：被动读取 `agy acp` 官方回报的 `usage_update._meta.antigravity.turnUsage` 与 `session/prompt` 响应 `usage`。
+// 2. DSH (`acp:dsh`) 与 Pi (`acp:pi`) 的精确缓存与速率补齐均通过只读解析其官方落盘会话文件实现，零修改原包、兼容自由升级。
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { zstdDecompressSync } from 'node:zlib';
+
+const execFileAsync = promisify(execFile);
 
 const LEDGER_FILE = 'agentbox-usage-ledger.json';
 const MAX_DAILY_BUCKETS = 90;
+const MAX_PLAUSIBLE_DELTA_TPS = 600; // 云端大模型合理流式解码速率上限；超出说明 delta 仅捕获了多步回合中的极短片段
+const AGY_QUOTA_TTL_MS = 45_000;
 
 function writeFileAtomicSync(filePath, content, { mode = 0o600 } = {}) {
   mkdirSync(dirname(filePath), { recursive: true });
@@ -29,6 +40,10 @@ function asNonNegInt(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
 }
 
+function asNonNegNum(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 function localDayKey(ms = Date.now()) {
   const d = new Date(ms);
   const y = d.getFullYear();
@@ -37,25 +52,41 @@ function localDayKey(ms = Date.now()) {
   return `${y}-${m}-${day}`;
 }
 
+function resolveUserHome(overrideHome) {
+  return overrideHome || process.env.HOME || homedir();
+}
+
 // ── 1. 官方无侵入 ACP 插话能力判断与发送 ──────────────────────────────────────
 
 /**
- * 判断指定 ACP Agent 是否官方原生支持运行中插话（零修改、零注入）：
- * - `agy`（Antigravity）：硬编码禁止，恒返回 false，严禁发送非标准 RPC。
- * - `mcode`（MiniMax Code）：官方暴露 `mcode/session/steer`。
- * - `pi`（Pi Agent / pi-acp）：官方暴露 `_session/steering`。
+ * 返回指定 ACP Agent 官方支持的运行中插话机制：
+ * - `'agy-prompt'`：`agy acp` 官方文档支持的并发 `session/prompt` 直接转向当前回合；
+ * - `'mcode-rpc'`：`mcode acp` 官方暴露 `mcode/session/steer`；
+ * - `'pi-rpc'`：`pi-acp` 官方暴露 `_session/steering`；
+ * - `'queue'`：上游 ACP 服务端严格单回合互斥（如 `@deepseek-ai/dsh-acp`），仅走 Host 侧优先插队队列。
  */
-export function canNativeAcpSteer(agentKey, _init) {
-  if (agentKey === 'agy') return false;
-  return agentKey === 'mcode' || agentKey === 'pi';
+export function acpSteerMode(agentKey) {
+  if (agentKey === 'agy') return 'agy-prompt';
+  if (agentKey === 'mcode') return 'mcode-rpc';
+  if (agentKey === 'pi') return 'pi-rpc';
+  return 'queue';
 }
 
 /**
- * 调用官方原生 ACP 插话 RPC（仅限已验证官方支持的 `mcode` / `pi`；对 `agy` 恒不执行）。
+ * 判断指定 ACP Agent 是否官方原生支持运行中直接插入当前任务（零修改、零注入）。
+ */
+export function canNativeAcpSteer(agentKey, _init) {
+  return acpSteerMode(agentKey) !== 'queue';
+}
+
+/**
+ * 调用官方原生 ACP 插话 RPC（仅限使用独立 RPC 方法的 `mcode` / `pi`；
+ * `agy` 使用标准并发 `session/prompt`，由 `openAcpSession` 统一接管生命周期，严禁向 `agy` 发送任何自定义 RPC）。
  * 返回 `{ accepted: true, injected: true }` 或 `{ accepted: false, fallbackQueue: true }`。
  */
 export async function sendNativeAcpSteer({ agentKey, connection, sessionId, input, promptBlocks, signal }) {
   if (agentKey === 'agy') {
+    // Antigravity 必须且仅能走标准官方 `session/prompt`（由 openAcpSession 直接发送），绝不发非标准 RPC。
     return { accepted: false, fallbackQueue: true };
   }
   if (!connection || !sessionId) {
@@ -255,10 +286,13 @@ export function extractAcpFallbackDiffs(call, nativeDiffs) {
   return [];
 }
 
-// ── 3. 被动 Token 归一化与多语种校准估算 ────────────────────────────────────
+// ── 3. 被动 Token / 缓存 / 解码速率归一化与多语种校准估算 ────────────────────
 
 /**
- * 扩展 ACP `session/prompt` 的 usage 归一化：支持标准驼峰与蛇形字段，并补全 `thoughtTokens` / `totalTokens`。
+ * 扩展 ACP `session/prompt` / `usage_update` 的 usage 归一化：
+ * - 支持驼峰与蛇形字段；
+ * - 统一规范为 `TraceUsage` 口径（`input` = uncachedInput，总输入 = `input + cacheRead + cacheWrite`），
+ *   当上游报告包含式 `input_tokens`（满足 `input + output === totalTokens` 且 `cacheRead > 0`）时自动扣减缓存避免重复计数。
  */
 export function normalizeAcpPromptUsage(value) {
   const raw = asObj(value);
@@ -270,11 +304,44 @@ export function normalizeAcpPromptUsage(value) {
     }
     return undefined;
   };
-  const input = pick('inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens', 'input');
+  let input = pick('inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens', 'input');
   const output = pick('outputTokens', 'output_tokens', 'completionTokens', 'completion_tokens', 'output');
-  const cacheRead = pick('cachedReadTokens', 'cacheReadTokens', 'cache_read_input_tokens', 'cached_tokens', 'cacheRead');
-  const cacheWrite = pick('cachedWriteTokens', 'cacheWriteTokens', 'cache_creation_input_tokens', 'cacheWrite');
-  const reasoning = pick('thoughtTokens', 'reasoningTokens', 'reasoning_tokens', 'thinkingTokens', 'reasoning');
+  const cacheRead = pick(
+    'cachedReadTokens',
+    'cacheReadTokens',
+    'cache_read_input_tokens',
+    'cache_read_tokens',
+    'cached_tokens',
+    'cacheRead',
+  );
+  const cacheWrite = pick(
+    'cachedWriteTokens',
+    'cacheWriteTokens',
+    'cache_creation_input_tokens',
+    'cache_write_tokens',
+    'cacheWrite',
+  );
+  const reasoning = pick(
+    'thoughtTokens',
+    'thinkingTokens',
+    'thinking_tokens',
+    'reasoningTokens',
+    'reasoning_tokens',
+    'reasoning',
+  );
+  const totalTokens = pick('totalTokens', 'total_tokens', 'total');
+
+  if (
+    totalTokens !== undefined &&
+    input !== undefined &&
+    output !== undefined &&
+    (cacheRead ?? 0) > 0 &&
+    input + output === totalTokens &&
+    input >= (cacheRead ?? 0) + (cacheWrite ?? 0)
+  ) {
+    input = input - (cacheRead ?? 0) - (cacheWrite ?? 0);
+  }
+
   const usage = {};
   if (input !== undefined) usage.input = input;
   if (output !== undefined) usage.output = output;
@@ -283,6 +350,79 @@ export function normalizeAcpPromptUsage(value) {
   if (reasoning !== undefined) usage.reasoning = reasoning;
   if (Object.keys(usage).length === 0) return undefined;
   return usage;
+}
+
+/**
+ * 合并两段 usage（例如并发 steer 交接边界上旧回合恰在毫秒前返回了独立 usage）。
+ */
+export function mergeNormalizedUsage(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const keys = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'];
+  const out = {};
+  for (const k of keys) {
+    const va = asNonNegInt(a[k]);
+    const vb = asNonNegInt(b[k]);
+    if (va !== undefined || vb !== undefined) out[k] = (va ?? 0) + (vb ?? 0);
+  }
+  if (a.estimated === true && b.estimated === true) out.estimated = true;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * 从 ACP `usage_update` 通知中提取官方附带的结构化用量（如 `agy acp` 的 `_meta.antigravity.turnUsage`）。
+ */
+export function extractAcpUsageUpdate(update) {
+  const obj = asObj(update);
+  if (!obj) return undefined;
+  return (
+    normalizeAcpPromptUsage(obj._meta?.antigravity?.turnUsage) ??
+    normalizeAcpPromptUsage(obj._meta?.turnUsage) ??
+    normalizeAcpPromptUsage(obj._meta?.usage) ??
+    normalizeAcpPromptUsage(obj.usage)
+  );
+}
+
+/**
+ * 从 ACP `session/prompt` 返回值提取官方附带的 `durationMs`（如 `mcode` 的 `_meta['minimax-code/turn'].durationMs`）。
+ */
+export function extractAcpPromptMetaDurationMs(result) {
+  const meta = asObj(result?._meta);
+  if (!meta) return 0;
+  const direct = asNonNegInt(meta.durationMs) ?? asNonNegInt(meta.antigravity?.durationMs);
+  if (direct !== undefined && direct > 0) return direct;
+  const mcodeTurn = asObj(meta['minimax-code/turn']);
+  const mcodeMs = asNonNegInt(mcodeTurn?.durationMs);
+  if (mcodeMs !== undefined && mcodeMs > 0) return mcodeMs;
+  for (const val of Object.values(meta)) {
+    const sub = asObj(val);
+    const ms = asNonNegInt(sub?.durationMs);
+    if (ms !== undefined && ms > 0) return ms;
+  }
+  return 0;
+}
+
+/**
+ * 计算可靠且物理合理的解码时长（毫秒），避免：
+ * 1. 单 chunk/缓冲回报导致 `firstTokenTime === lastTokenTime`（`decodingMs = 0` → `tokens/s` 显示 `—`）；
+ * 2. 多步工具回合仅最后短回复有流式间隔（如 569ms）却除全回合 2733 output tokens 导致 4800 t/s 虚高。
+ */
+export function resolveEffectiveDecodingMs({
+  deltaMs = 0,
+  activeModelMs = 0,
+  providerDurationMs = 0,
+  outputTokens = 0,
+} = {}) {
+  const d = asNonNegInt(deltaMs) ?? 0;
+  const a = asNonNegInt(activeModelMs) ?? 0;
+  const p = asNonNegInt(providerDurationMs) ?? 0;
+  const out = asNonNegInt(outputTokens) ?? 0;
+
+  const plausible = ms => ms >= 200 && (out <= 0 || out / (ms / 1000) <= MAX_PLAUSIBLE_DELTA_TPS);
+  if (plausible(d)) return d;
+  if (p >= 200) return p;
+  if (a >= 200) return a;
+  return d >= 200 ? d : 0;
 }
 
 /**
@@ -308,6 +448,496 @@ export function estimateTextTokens(text) {
     }
   }
   return Math.max(1, Math.round(cjk * 0.65 + other * 0.27));
+}
+
+// ── 3.5 DSH / Pi 只读落盘会话遥测补全（零侵入原包，恢复完整缓存与真实速率）───
+
+/** 与 `@deepseek-ai/dsh-session-persistence` 一致的 projectKey 算法。 */
+export function dshProjectKey(cwd) {
+  if (!cwd || typeof cwd !== 'string') return '_no-cwd';
+  let readable = '';
+  let separatorRun = false;
+  for (let i = 0; i < cwd.length; i += 1) {
+    const code = cwd.charCodeAt(i);
+    const ch = String.fromCharCode(code);
+    if (ch === '/' || ch === '\\' || ch === ':') {
+      if (!separatorRun) readable += '-';
+      separatorRun = true;
+    } else if (ch !== '~' && /^[A-Za-z0-9._-]$/u.test(ch)) {
+      readable += ch;
+      separatorRun = false;
+    } else {
+      readable += `~${code.toString(16).toUpperCase().padStart(4, '0')}`;
+      separatorRun = false;
+    }
+  }
+  const slug = readable.replace(/^-+/u, '') || 'root';
+  return `--${slug.slice(0, 251)}--`;
+}
+
+/** 与 `@deepseek-ai/dsh-session-persistence` 一致的 encodeSegment 算法。 */
+function dshEncodeSegment(raw) {
+  if (raw === '.') return '~002E';
+  if (raw === '..') return '~002E~002E';
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    const ch = String.fromCharCode(code);
+    if (ch !== '~' && /^[A-Za-z0-9._-]$/u.test(ch)) out += ch;
+    else out += `~${code.toString(16).toUpperCase().padStart(4, '0')}`;
+  }
+  return out;
+}
+
+function locateDshSessionZstd(sessionId, cwd, homeDir) {
+  if (!sessionId) return null;
+  const base = join(resolveUserHome(homeDir), '.dsh', 'sessions');
+  if (!existsSync(base)) return null;
+  const seg = dshEncodeSegment(sessionId);
+  if (cwd) {
+    const direct = join(base, dshProjectKey(cwd), seg, 'session.v4.jsonl.zstd');
+    if (existsSync(direct)) return direct;
+  }
+  try {
+    for (const ent of readdirSync(base, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const candidate = join(base, ent.name, seg, 'session.v4.jsonl.zstd');
+      if (existsSync(candidate)) return candidate;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+/** 从 DSH `assistant/message` 的 `data.stream` 数组提取单步真实流式解码时长（ms）。 */
+function dshStreamDecodingMs(stream) {
+  if (!Array.isArray(stream) || stream.length === 0) return 0;
+  let minT = Infinity;
+  let maxT = -Infinity;
+  const mark = t => {
+    if (typeof t === 'number' && Number.isFinite(t) && t > 0) {
+      if (t < minT) minT = t;
+      if (t > maxT) maxT = t;
+    }
+  };
+  for (const item of stream) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.time === 'number') mark(item.time);
+    if (typeof item.time0 === 'number') {
+      mark(item.time0);
+      if (Array.isArray(item.dt)) {
+        let sum = item.time0;
+        for (const d of item.dt) {
+          if (typeof d === 'number' && Number.isFinite(d) && d >= 0) sum += d;
+        }
+        mark(sum);
+      }
+    }
+  }
+  return minT < Infinity && maxT >= minT ? Math.round(maxT - minT) : 0;
+}
+
+function parseDshZstdEvents(filePath) {
+  try {
+    const raw = readFileSync(filePath);
+    if (!raw || raw.length === 0) return [];
+    const text = zstdDecompressSync(raw).toString('utf8');
+    const out = [];
+    for (const line of text.split('\n')) {
+      if (!line || !line.includes('"assistant/message"')) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj?.type === 'assistant/message') out.push(obj);
+      } catch { /* skip malformed tail */ }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function locatePiSessionJsonl(sessionId, cwd, homeDir) {
+  if (!sessionId) return null;
+  const base = join(resolveUserHome(homeDir), '.pi', 'agent', 'sessions');
+  if (!existsSync(base)) return null;
+  const suffix = `_${sessionId}.jsonl`;
+  const exactName = `${sessionId}.jsonl`;
+  const dirsToCheck = [];
+  if (cwd) {
+    const cwdSlug = `--${cwd.replace(/^[/\\]+/u, '').replace(/[/\\:]+/gu, '-')}--`;
+    dirsToCheck.push(join(base, cwdSlug));
+  }
+  try {
+    for (const ent of readdirSync(base, { withFileTypes: true })) {
+      if (ent.isDirectory()) {
+        const full = join(base, ent.name);
+        if (!dirsToCheck.includes(full)) dirsToCheck.push(full);
+      } else if (ent.isFile() && (ent.name.endsWith(suffix) || ent.name === exactName)) {
+        return join(base, ent.name);
+      }
+    }
+  } catch { /* ignore */ }
+  for (const dir of dirsToCheck) {
+    try {
+      if (!existsSync(dir)) continue;
+      for (const name of readdirSync(dir)) {
+        if (name.endsWith(suffix) || name === exactName) return join(dir, name);
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+function parsePiAssistantEntries(filePath) {
+  try {
+    const text = readFileSync(filePath, 'utf8');
+    const out = [];
+    for (const line of text.split('\n')) {
+      if (!line || !line.includes('"assistant"')) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj?.type === 'message' && obj?.message?.role === 'assistant') out.push(obj);
+      } catch { /* ignore */ }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 为不在 ACP 线上回报 `usage` / `cacheRead` / `decodingMs` 的后端（`dsh`、`pi`）
+ * 创建只读会话文件追踪器：仅增量聚合本回合新产生的 assistant 步骤，绝不修改任何原文件。
+ */
+export function createExternalTurnTelemetryReader(agentKey, { sessionId, cwd, homeDir } = {}) {
+  if (agentKey !== 'dsh' && agentKey !== 'pi') return null;
+
+  if (agentKey === 'dsh') {
+    let resolvedFile = null;
+    let lastSeq = 0;
+    const findFile = () => {
+      if (resolvedFile && existsSync(resolvedFile)) return resolvedFile;
+      resolvedFile = locateDshSessionZstd(sessionId, cwd, homeDir);
+      return resolvedFile;
+    };
+    return {
+      seed() {
+        const file = findFile();
+        if (!file) return;
+        for (const ev of parseDshZstdEvents(file)) {
+          if (typeof ev.seq === 'number' && ev.seq > lastSeq) lastSeq = ev.seq;
+        }
+      },
+      readTurn() {
+        const file = findFile();
+        if (!file) return null;
+        const events = parseDshZstdEvents(file);
+        let input = 0;
+        let output = 0;
+        let cacheRead = 0;
+        let cacheWrite = 0;
+        let reasoning = 0;
+        let decodingMs = 0;
+        let matched = 0;
+        let maxSeq = lastSeq;
+        for (const ev of events) {
+          const seq = typeof ev.seq === 'number' ? ev.seq : 0;
+          if (seq <= lastSeq) continue;
+          if (seq > maxSeq) maxSeq = seq;
+          const u = normalizeAcpPromptUsage(ev.data?.usage);
+          if (u) {
+            input += u.input ?? 0;
+            output += u.output ?? 0;
+            cacheRead += u.cacheRead ?? 0;
+            cacheWrite += u.cacheWrite ?? 0;
+            reasoning += u.reasoning ?? 0;
+            matched += 1;
+          }
+          decodingMs += dshStreamDecodingMs(ev.data?.stream);
+        }
+        lastSeq = maxSeq;
+        if (matched === 0) return null;
+        return {
+          usage: {
+            input,
+            output,
+            ...(cacheRead > 0 ? { cacheRead } : {}),
+            ...(cacheWrite > 0 ? { cacheWrite } : {}),
+            ...(reasoning > 0 ? { reasoning } : {}),
+          },
+          decodingMs,
+        };
+      },
+    };
+  }
+
+  // agentKey === 'pi'
+  let resolvedFile = null;
+  const seenIds = new Set();
+  const findFile = () => {
+    if (resolvedFile && existsSync(resolvedFile)) return resolvedFile;
+    resolvedFile = locatePiSessionJsonl(sessionId, cwd, homeDir);
+    return resolvedFile;
+  };
+  return {
+    seed() {
+      const file = findFile();
+      if (!file) return;
+      for (const entry of parsePiAssistantEntries(file)) {
+        const id = asStr(entry.id) ?? `${entry.timestamp ?? ''}`;
+        if (id) seenIds.add(id);
+      }
+    },
+    readTurn() {
+      const file = findFile();
+      if (!file) return null;
+      const entries = parsePiAssistantEntries(file);
+      let input = 0;
+      let output = 0;
+      let cacheRead = 0;
+      let cacheWrite = 0;
+      let reasoning = 0;
+      let decodingMs = 0;
+      let costDelta = 0;
+      let matched = 0;
+      for (const entry of entries) {
+        const id = asStr(entry.id) ?? `${entry.timestamp ?? ''}`;
+        if (id && seenIds.has(id)) continue;
+        if (id) seenIds.add(id);
+        const msg = asObj(entry.message);
+        const u = normalizeAcpPromptUsage(msg?.usage);
+        if (u) {
+          input += u.input ?? 0;
+          output += u.output ?? 0;
+          cacheRead += u.cacheRead ?? 0;
+          cacheWrite += u.cacheWrite ?? 0;
+          reasoning += u.reasoning ?? 0;
+          matched += 1;
+        }
+        const dur = asNonNegInt(msg?.durationMs);
+        if (dur) decodingMs += dur;
+        const c = asNonNegNum(msg?.usage?.cost?.total);
+        if (c && c > 0) costDelta += c;
+      }
+      if (matched === 0) return null;
+      return {
+        usage: {
+          input,
+          output,
+          ...(cacheRead > 0 ? { cacheRead } : {}),
+          ...(cacheWrite > 0 ? { cacheWrite } : {}),
+          ...(reasoning > 0 ? { reasoning } : {}),
+        },
+        decodingMs,
+        ...(costDelta > 0 ? { costDelta } : {}),
+      };
+    },
+  };
+}
+
+// ── 3.8 官方 Antigravity 余量额度查询（严格调用官方 `agy usage --json`）──────
+
+let agyQuotaCache = null; // { at, payload }
+let agyQuotaInFlight = null;
+
+function resolveAgyBinary(env) {
+  const pathStr = String(env?.PATH || process.env.PATH || '');
+  const isWin = process.platform === 'win32';
+  const names = isWin ? ['agy.exe', 'agy.cmd', 'agy'] : ['agy'];
+  const extraDirs = isWin
+    ? []
+    : [join(resolveUserHome(), '.local', 'bin'), '/usr/local/bin', '/usr/bin'];
+  const dirs = [...new Set([...pathStr.split(delimiter).filter(Boolean), ...extraDirs])];
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = join(dir, name);
+      try {
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+      } catch { /* ignore */ }
+    }
+  }
+  return null;
+}
+
+/**
+ * 解析官方 `agy usage --json` 输出为稳定结构（兼容剩余比例、次数型桶以及 Workspace/PAYG 文本摘要）。
+ */
+export function parseAgyUsageJson(stdout, stderr = '') {
+  const rawText = String(stdout ?? '').trim();
+  const errText = String(stderr ?? '').trim();
+  if (!rawText) {
+    return {
+      ok: false,
+      status: /not\s+logged|auth|sign\s*in/iu.test(errText) ? 'not-signed-in' : 'error',
+      groups: [],
+      error: errText || 'agy usage 未返回数据',
+    };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    // 兼容极少数旧版或纯文本响应
+    return {
+      ok: true,
+      status: 'text',
+      summaryText: rawText,
+      groups: [],
+    };
+  }
+
+  const statusRaw = String(parsed?.status ?? '').toUpperCase();
+  if (statusRaw === 'ERROR' || parsed?.error) {
+    const msg = String(parsed?.error || parsed?.response || errText || '获取 Antigravity 额度失败').trim();
+    let status = 'error';
+    if (/api\s*key|aistudio/iu.test(msg)) status = 'api-key-mode';
+    else if (/not\s+logged|auth|sign\s*in|login/iu.test(msg)) status = 'not-signed-in';
+    return { ok: false, status, groups: [], error: msg };
+  }
+
+  const data = asObj(parsed?.command?.data) ?? asObj(parsed?.data);
+  const rawGroups = Array.isArray(data?.groups) ? data.groups : [];
+  const groups = [];
+  for (const g of rawGroups) {
+    const gObj = asObj(g);
+    if (!gObj) continue;
+    const rawBuckets = Array.isArray(gObj.buckets) ? gObj.buckets : [];
+    const buckets = [];
+    for (const b of rawBuckets) {
+      const bObj = asObj(b);
+      if (!bObj) continue;
+      const frac = asNonNegNum(bObj.remaining_fraction ?? bObj.remainingFraction);
+      const remAmt = asNonNegNum(bObj.remaining_amount ?? bObj.remainingAmount);
+      const limAmt = asNonNegNum(bObj.limit_amount ?? bObj.limitAmount);
+      const resetTime = asStr(bObj.reset_time ?? bObj.resetTime) ?? null;
+      buckets.push({
+        id: asStr(bObj.id) ?? `${groups.length}-${buckets.length}`,
+        name: asStr(bObj.name) ?? asStr(bObj.window) ?? 'Limit',
+        description: asStr(bObj.description) ?? '',
+        window: asStr(bObj.window) ?? '',
+        remainingFraction: frac !== undefined ? Math.max(0, Math.min(1, frac)) : null,
+        remainingAmount: remAmt ?? null,
+        limitAmount: limAmt ?? null,
+        resetTime,
+      });
+    }
+    // 展示顺序：5h 短窗优先于 weekly 长窗
+    buckets.sort((a, b) => {
+      const rank = w => (w === '5h' ? 0 : w === 'daily' ? 1 : w === 'weekly' ? 2 : 3);
+      return rank(a.window) - rank(b.window);
+    });
+    groups.push({
+      name: asStr(gObj.name) ?? 'Models',
+      description: asStr(gObj.description) ?? '',
+      buckets,
+    });
+  }
+
+  const summaryText = asStr(parsed?.response) ?? '';
+  const description = asStr(data?.description) ?? '';
+  if (groups.length === 0 && /api\s*key|aistudio/iu.test(summaryText)) {
+    return {
+      ok: false,
+      status: 'api-key-mode',
+      description,
+      summaryText,
+      groups: [],
+      error: summaryText,
+    };
+  }
+  return {
+    ok: true,
+    status: 'ok',
+    description,
+    summaryText,
+    groups,
+  };
+}
+
+/**
+ * 严格通过官方 `agy usage --json` 查询 Antigravity 账号余量额度（纯 UI 桥梁，零私接口探测）。
+ */
+export async function queryAgyQuota({ env = process.env, refresh = false, agyBin, execFileFn } = {}) {
+  const now = Date.now();
+  if (!refresh && !execFileFn && agyQuotaCache && now - agyQuotaCache.at < AGY_QUOTA_TTL_MS) {
+    return { ...agyQuotaCache.payload, cached: true };
+  }
+  if (!refresh && !execFileFn && agyQuotaInFlight) {
+    return agyQuotaInFlight;
+  }
+
+  const run = async () => {
+    const bin = agyBin ?? (execFileFn ? 'agy' : resolveAgyBinary(env));
+    if (!bin) {
+      return {
+        ok: false,
+        status: 'not-installed',
+        fetchedAt: Date.now(),
+        cached: false,
+        description: '',
+        summaryText: '',
+        groups: [],
+        error: '未检测到官方 Antigravity CLI (agy)，请先在 Agent 管理页安装。',
+      };
+    }
+    const runner = execFileFn ?? execFileAsync;
+    try {
+      const { stdout, stderr } = await runner(bin, ['usage', '--json'], {
+        env: { ...process.env, ...(env ?? {}) },
+        timeout: 30_000,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      const parsed = parseAgyUsageJson(stdout, stderr);
+      const payload = {
+        ...parsed,
+        fetchedAt: Date.now(),
+        cached: false,
+      };
+      if (!execFileFn && payload.ok) {
+        agyQuotaCache = { at: Date.now(), payload };
+      }
+      return payload;
+    } catch (err) {
+      const stdout = String(err?.stdout ?? '');
+      const stderr = String(err?.stderr ?? err?.message ?? '');
+      if (stdout.trim().startsWith('{')) {
+        const parsed = parseAgyUsageJson(stdout, stderr);
+        return { ...parsed, fetchedAt: Date.now(), cached: false };
+      }
+      let status = 'error';
+      let errorMsg = (stderr || '执行 agy usage --json 失败').trim();
+      if (/unknown\s+command|flag\s+provided\s+but\s+not\s+defined/iu.test(errorMsg)) {
+        status = 'version-unsupported';
+        errorMsg = '当前 agy 版本不支持 `agy usage --json`，请更新 Antigravity CLI 至 v1.5.22 或更高版本。';
+      } else if (/not\s+logged|auth|sign\s*in|login/iu.test(errorMsg)) {
+        status = 'not-signed-in';
+        errorMsg = '尚未登录 Antigravity 账号，请先完成官方登录。';
+      } else if (/api\s*key|aistudio/iu.test(errorMsg)) {
+        status = 'api-key-mode';
+      }
+      return {
+        ok: false,
+        status,
+        fetchedAt: Date.now(),
+        cached: false,
+        description: '',
+        summaryText: '',
+        groups: [],
+        error: errorMsg,
+      };
+    }
+  };
+
+  if (execFileFn) return run();
+  const promise = run().finally(() => {
+    if (agyQuotaInFlight === promise) agyQuotaInFlight = null;
+  });
+  agyQuotaInFlight = promise;
+  return promise;
+}
+
+export function resetAgyQuotaCacheForTesting() {
+  agyQuotaCache = null;
+  agyQuotaInFlight = null;
 }
 
 // ── 4. 跨 Agent 持久化用量统计账本 ───────────────────────────────────────────
@@ -445,6 +1075,9 @@ export class AgentBoxUsageLedger {
         firstToken: 0,
         lastToken: 0,
         decodingMs: 0,
+        reportedDecodingMs: 0,
+        modelPhaseStart: 0,
+        activeModelMs: 0,
         attemptFirstToken: new Map(),
         attemptLastToken: new Map(),
         steps: 0,
@@ -480,6 +1113,9 @@ export class AgentBoxUsageLedger {
           st.firstToken = 0;
           st.lastToken = 0;
           st.decodingMs = 0;
+          st.reportedDecodingMs = 0;
+          st.modelPhaseStart = nowMs;
+          st.activeModelMs = 0;
           st.attemptFirstToken.clear();
           st.attemptLastToken.clear();
           st.steps = 0;
@@ -496,6 +1132,7 @@ export class AgentBoxUsageLedger {
           break;
         case 'assistant.attempt.start':
           st.steps += 1;
+          if (!st.modelPhaseStart) st.modelPhaseStart = nowMs;
           break;
         case 'assistant.delta': {
           const aid = String(event.attemptId ?? '');
@@ -514,6 +1151,10 @@ export class AgentBoxUsageLedger {
           const first = typeof event.firstTokenTime === 'number' ? event.firstTokenTime : st.attemptFirstToken.get(aid);
           const last = typeof event.lastTokenTime === 'number' ? event.lastTokenTime : (st.attemptLastToken.get(aid) ?? nowMs);
           if (first && last >= first) st.decodingMs += (last - first);
+          if (st.modelPhaseStart && nowMs >= st.modelPhaseStart) {
+            st.activeModelMs += (nowMs - st.modelPhaseStart);
+            st.modelPhaseStart = 0;
+          }
           st.attemptFirstToken.delete(aid);
           st.attemptLastToken.delete(aid);
           if (event.usage) {
@@ -530,6 +1171,10 @@ export class AgentBoxUsageLedger {
           break;
         }
         case 'tool.call':
+          if (st.modelPhaseStart && nowMs >= st.modelPhaseStart) {
+            st.activeModelMs += (nowMs - st.modelPhaseStart);
+            st.modelPhaseStart = 0;
+          }
           st.toolCalls += 1;
           if (st.steps === 0) st.steps = 1;
           if (isMutatingToolName(event.name)) {
@@ -541,6 +1186,7 @@ export class AgentBoxUsageLedger {
           }
           break;
         case 'tool.result':
+          st.modelPhaseStart = nowMs;
           if (!event.isError) {
             const diffs = event.presentation?.diffs ?? event.structured?.diffs;
             if (Array.isArray(diffs)) {
@@ -548,6 +1194,12 @@ export class AgentBoxUsageLedger {
                 if (typeof d?.path === 'string' && d.path) st.editedFiles.add(d.path);
               }
             }
+          }
+          break;
+        case 'permission.request':
+          if (st.modelPhaseStart && nowMs >= st.modelPhaseStart) {
+            st.activeModelMs += (nowMs - st.modelPhaseStart);
+            st.modelPhaseStart = 0;
           }
           break;
         case 'context.usage':
@@ -565,19 +1217,24 @@ export class AgentBoxUsageLedger {
             st.turnUsageReasoning += u.reasoning ?? 0;
             if (event.usage?.estimated !== true) st.turnUsageExact = true;
           }
+          const repMs = asNonNegInt(event.decodingMs);
+          if (repMs && repMs > 0) st.reportedDecodingMs += repMs;
           break;
         }
         case 'turn.end': {
           const turnId = event.turn ?? 0;
           if (st.recordedTurns.has(turnId)) break;
           st.recordedTurns.add(turnId);
-          // 结算未闭合 attempt 的解码时长
           for (const [aid, first] of st.attemptFirstToken.entries()) {
             const last = st.attemptLastToken.get(aid) ?? nowMs;
             if (last >= first) st.decodingMs += (last - first);
           }
           st.attemptFirstToken.clear();
           st.attemptLastToken.clear();
+          if (st.modelPhaseStart && nowMs >= st.modelPhaseStart) {
+            st.activeModelMs += (nowMs - st.modelPhaseStart);
+            st.modelPhaseStart = 0;
+          }
 
           const endUsage = normalizeAcpPromptUsage(event.usage);
           let input = st.turnUsageInput;
@@ -617,9 +1274,17 @@ export class AgentBoxUsageLedger {
             st.lastCostAmount = event.cost.amount;
           }
 
-          const decodingMs = st.decodingMs > 0
+          const rawDeltaMs = st.decodingMs > 0
             ? st.decodingMs
             : (st.firstToken > 0 && st.lastToken >= st.firstToken ? st.lastToken - st.firstToken : 0);
+          const reportedMs = st.reportedDecodingMs > 0 ? st.reportedDecodingMs : (asNonNegInt(event.decodingMs) ?? 0);
+          const decodingMs = reportedMs >= 200
+            ? reportedMs
+            : resolveEffectiveDecodingMs({
+                deltaMs: rawDeltaMs,
+                activeModelMs: st.activeModelMs,
+                outputTokens: output,
+              });
           const durationMs = st.turnStart > 0 && nowMs >= st.turnStart ? nowMs - st.turnStart : 0;
 
           this.#record({
@@ -665,7 +1330,6 @@ export class AgentBoxUsageLedger {
     const mBucket = (dayEntry.byModel[modelKey] ??= emptyBucket());
     addSampleToBucket(mBucket, sample);
 
-    // 保留最近 90 天
     const days = Object.keys(this.#data.daily).sort();
     while (days.length > MAX_DAILY_BUCKETS) {
       delete this.#data.daily[days.shift()];

@@ -629,6 +629,17 @@ extension AgentBoxOpsApi on DshClient {
     );
     return _decodeOps('/usage-stats/reset', res)['ok'] == true;
   }
+
+  /// 查询官方 `agy usage --json` 返回的 Antigravity 余量额度。
+  Future<AgyQuotaSnapshot> getAgyQuota({bool refresh = false}) async {
+    final conn = await _opsConnection();
+    final res = await conn.get(
+      '$ecosystemApiPrefix/agy-quota',
+      query: refresh ? const {'refresh': '1'} : null,
+      timeout: const Duration(seconds: 35),
+    );
+    return AgyQuotaSnapshot.fromJson(_decodeOps('/agy-quota', res));
+  }
 }
 
 class PiContextModelItem {
@@ -939,6 +950,111 @@ class AgentUsageStatsSnapshot {
       byBackendAll: asListOrEmpty(byBackend['allTime']).map(AgentUsageGroupEntry.fromJson).toList(growable: false),
       byModel: asListOrEmpty(m['byModel']).map(AgentUsageGroupEntry.fromJson).toList(growable: false),
       daily: asListOrEmpty(m['daily']).map(AgentUsageDayEntry.fromJson).toList(growable: false),
+    );
+  }
+}
+
+/// 官方 `agy usage --json` 返回的单个余量额度窗口（如 5 小时余量 / 每周余量）。
+class AgyQuotaBucket {
+  const AgyQuotaBucket({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.window = '',
+    this.remainingFraction,
+    this.remainingAmount,
+    this.limitAmount,
+    this.resetTime,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+
+  /// `5h` / `weekly` / `daily` / 原始窗口名。
+  final String window;
+
+  /// 剩余比例 `0.0..1.0`（与官方 `remaining_fraction` 一致）。
+  final double? remainingFraction;
+  final double? remainingAmount;
+  final double? limitAmount;
+  final DateTime? resetTime;
+
+  factory AgyQuotaBucket.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    final rawReset = asString(m['resetTime'] ?? m['reset_time']);
+    return AgyQuotaBucket(
+      id: asString(m['id']) ?? '',
+      name: asString(m['name']) ?? '',
+      description: asString(m['description']) ?? '',
+      window: asString(m['window']) ?? '',
+      remainingFraction: asNum(m['remainingFraction'] ?? m['remaining_fraction'])?.toDouble(),
+      remainingAmount: asNum(m['remainingAmount'] ?? m['remaining_amount'])?.toDouble(),
+      limitAmount: asNum(m['limitAmount'] ?? m['limit_amount'])?.toDouble(),
+      resetTime: rawReset == null ? null : DateTime.tryParse(rawReset)?.toLocal(),
+    );
+  }
+}
+
+/// 官方 `agy usage --json` 返回的模型分组（如 Gemini Models / Claude and GPT models）。
+class AgyQuotaGroup {
+  const AgyQuotaGroup({
+    required this.name,
+    this.description = '',
+    this.buckets = const [],
+  });
+
+  final String name;
+  final String description;
+  final List<AgyQuotaBucket> buckets;
+
+  factory AgyQuotaGroup.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return AgyQuotaGroup(
+      name: asString(m['name']) ?? '',
+      description: asString(m['description']) ?? '',
+      buckets: asListOrEmpty(m['buckets']).map(AgyQuotaBucket.fromJson).toList(growable: false),
+    );
+  }
+}
+
+/// 官方 `agy usage --json` 余量额度快照。
+class AgyQuotaSnapshot {
+  const AgyQuotaSnapshot({
+    required this.ok,
+    required this.status,
+    this.fetchedAt = 0,
+    this.cached = false,
+    this.description = '',
+    this.summaryText = '',
+    this.groups = const [],
+    this.error,
+  });
+
+  final bool ok;
+
+  /// `ok` / `text` / `not-installed` / `not-signed-in` / `api-key-mode` / `version-unsupported` / `error`.
+  final String status;
+  final int fetchedAt;
+  final bool cached;
+  final String description;
+  final String summaryText;
+  final List<AgyQuotaGroup> groups;
+  final String? error;
+
+  bool get hasBuckets => groups.any((g) => g.buckets.isNotEmpty);
+
+  factory AgyQuotaSnapshot.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return AgyQuotaSnapshot(
+      ok: m['ok'] == true,
+      status: asString(m['status']) ?? (m['ok'] == true ? 'ok' : 'error'),
+      fetchedAt: asInt(m['fetchedAt']) ?? 0,
+      cached: m['cached'] == true,
+      description: asString(m['description']) ?? '',
+      summaryText: asString(m['summaryText']) ?? '',
+      groups: asListOrEmpty(m['groups']).map(AgyQuotaGroup.fromJson).toList(growable: false),
+      error: asString(m['error']),
     );
   }
 }

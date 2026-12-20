@@ -422,7 +422,7 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
 
   static String _steerHintFor(BuildContext context, AgentChatView view) => view.nativeSteersWhileRunning
       ? context.l10n.chatSteerHint
-      : '不中断当前任务，本轮结束后最优先插入处理';
+      : '当前 Agent 的 ACP 协议暂不支持回合内注入，将在本轮结束后最优先插入';
 
   Future<void> _pickDefaultBusyMode(AgentChatView view) async {
     Feel.tick();

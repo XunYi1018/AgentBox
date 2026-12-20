@@ -17,6 +17,7 @@ import 'package:dsh_app/ui/chat/agent/agent_usage_sheet.dart';
 import 'package:dsh_app/ui/chat/run_info.dart' show speedFigure, tracesTokensPerSecond;
 import 'package:dsh_app/ui/chat/turn_summary.dart' show sessionChangesOf;
 import 'package:dsh_app/ui/ecosystem/agent_usage_ledger_card.dart';
+import 'package:dsh_app/ui/ecosystem/agy_quota_card.dart';
 import 'package:dsh_app/ui/session/agent_conversation_panel.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -299,6 +300,51 @@ void main() {
       expect(changes, hasLength(1));
       expect(changes.single.shownPath, 'notes.md');
     });
+
+    test('单 chunk 提交（如 DSH ACP）采纳后端回补的 decodingMs 与 cacheRead，恢复精确缓存命中率与 tokens/秒', () {
+      const t0 = 1_700_000_020_000;
+      final transcript = AgentTranscript()
+        ..reset([
+          {'type': 'session.ready', 'model': 'DeepSeek-Flash', 'contextWindow': 1048576},
+          {'type': 'turn.start', 'turn': 1, 'time': t0},
+          {'type': 'assistant.attempt.start', 'attemptId': 'd1', 'turn': 1, 'step': 1, 'time': t0 + 100},
+          // 模拟 DSH ACP 单块提交导致 firstTokenTime == lastTokenTime
+          {
+            'type': 'assistant.message',
+            'attemptId': 'd1',
+            'seq': 1,
+            'turn': 1,
+            'time': t0 + 2600,
+            'firstTokenTime': t0 + 2600,
+            'lastTokenTime': t0 + 2600,
+            'blocks': [
+              {'type': 'text', 'text': '完整分析报告'},
+            ],
+          },
+          {
+            'type': 'usage',
+            'seq': 2,
+            'turn': 1,
+            'time': t0 + 2650,
+            'decodingMs': 2500,
+            'usage': {'input': 1335, 'output': 500, 'cacheRead': 132864},
+          },
+          {
+            'type': 'turn.end',
+            'turn': 1,
+            'time': t0 + 2650,
+            'decodingMs': 2500,
+            'reason': {'kind': 'completed'},
+            'usage': {'input': 1335, 'output': 500, 'cacheRead': 132864},
+          },
+        ]);
+
+      final turn = transcript.turns.single;
+      expect(turn.usage.cacheRead, 132864);
+      expect(turn.usage.cacheHitRate, closeTo(132864 / (1335 + 132864), 0.001));
+      // 500 tokens / 2.5s = 200 tokens/s
+      expect(tracesTokensPerSecond(transcript.turns), closeTo(200.0, 0.5));
+    });
   });
 
   group('运行中插话状态与协议', () {
@@ -320,7 +366,7 @@ void main() {
       expect(c2.read(agentBusySendModeProvider), SendMode.queue);
     });
 
-    test('acp:agy 运行中插话走无侵入 placement=steer 与 dequeue 撤销，不篡改原能力标记', () async {
+    test('acp:agy 运行中插话走官方并发 session/prompt（nativeSteersWhileRunning=true）且支持排队撤销', () async {
       const host = HostRef.ssh('steer-agy');
       final tempDir = await Directory.systemTemp.createTemp('agent_steer_');
       addTearDown(() => tempDir.delete(recursive: true));
@@ -337,7 +383,7 @@ void main() {
             'sessionId': 's1',
             'cwd': '/work',
             'status': 'running',
-            'capabilities': {'queues': true, 'steer': false},
+            'capabilities': {'queues': true, 'steer': true},
             'events': [
               {'type': 'turn.start', 'turn': 1, 'time': 1000},
               {'type': 'session.status', 'status': 'running'},
@@ -370,8 +416,8 @@ void main() {
 
       final view = container.read(agentChatProvider);
       expect(view.running, isTrue);
-      expect(view.nativeSteersWhileRunning, isFalse, reason: 'Antigravity 必须保持非侵入模式');
-      expect(view.steersWhileRunning, isTrue, reason: '允许通过 Host 优先插队队列进行插话');
+      expect(view.nativeSteersWhileRunning, isTrue, reason: 'Antigravity 官方 agy acp 支持并发 session/prompt 直接运行中插话');
+      expect(view.steersWhileRunning, isTrue);
 
       final ok = await container.read(agentChatProvider.notifier).send('顺便把文档也改一下', steer: true);
       expect(ok, isTrue);
@@ -494,11 +540,62 @@ void main() {
         byBackendToday: const [
           AgentUsageGroupEntry(
             key: 'acp:agy',
-            bucket: AgentUsageBucket(turns: 2, steps: 3, changedFiles: 1, total: 14000, tokensPerSec: 112.0),
+            bucket: AgentUsageBucket(
+              turns: 2,
+              steps: 3,
+              changedFiles: 1,
+              total: 14000,
+              cacheRead: 8400,
+              cacheHitRate: 0.72,
+              tokensPerSec: 112.0,
+            ),
           ),
           AgentUsageGroupEntry(
             key: 'acp:mcode',
-            bucket: AgentUsageBucket(turns: 1, steps: 2, changedFiles: 1, total: 7500, tokensPerSec: 84.0),
+            bucket: AgentUsageBucket(
+              turns: 1,
+              steps: 2,
+              changedFiles: 1,
+              total: 7500,
+              cacheRead: 4200,
+              cacheHitRate: 0.65,
+              tokensPerSec: 84.0,
+            ),
+          ),
+        ],
+      );
+      final fakeQuota = AgyQuotaSnapshot(
+        ok: true,
+        status: 'ok',
+        fetchedAt: t0 + 1400,
+        groups: [
+          AgyQuotaGroup(
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini Neon, Gemini Carbon',
+            buckets: [
+              AgyQuotaBucket(
+                id: 'gemini-5h',
+                name: 'Five Hour Limit Remaining',
+                window: '5h',
+                remainingFraction: 0.56,
+                resetTime: DateTime(2026, 12, 21, 4, 47),
+              ),
+              AgyQuotaBucket(
+                id: 'gemini-weekly',
+                name: 'Weekly Limit Remaining',
+                window: 'weekly',
+                remainingFraction: 0.69,
+                resetTime: DateTime(2026, 12, 27, 11, 5),
+              ),
+            ],
+          ),
+          const AgyQuotaGroup(
+            name: 'Claude and GPT models',
+            description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+            buckets: [
+              AgyQuotaBucket(id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 1.0),
+              AgyQuotaBucket(id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 1.0),
+            ],
           ),
         ],
       );
@@ -509,27 +606,37 @@ void main() {
           overrides: [
             agentChatProvider.overrideWith(() => fake),
             agentUsageStatsProvider.overrideWith((ref) async => fakeStats),
+            agyQuotaProvider.overrideWith((ref) async => fakeQuota),
           ],
         ),
       );
       await tester.pumpAndSettle();
 
-      // 核心指标：步骤=1、改动文件=1、tokens/秒=120
+      // 核心指标：步骤=1、改动文件=1、tokens/秒=120，及 Antigravity 余量概览行
       expect(find.byKey(const ValueKey('agent-overview-steps')), findsOneWidget);
       expect(find.descendant(of: find.byKey(const ValueKey('agent-overview-steps')), matching: find.text('1')), findsOneWidget);
       expect(find.descendant(of: find.byKey(const ValueKey('agent-overview-files')), matching: find.text('1')), findsOneWidget);
       expect(find.descendant(of: find.byKey(const ValueKey('agent-overview-speed')), matching: find.text('120')), findsOneWidget);
+      expect(find.byKey(const ValueKey('agent-overview-agy-quota')), findsOneWidget);
+      expect(find.textContaining('5h 剩余 56%'), findsOneWidget);
 
-      // 切到「用量」标签页：同时展示本对话用量与全 Agent 累计统计
+      // 切到「用量」标签页：展示本对话用量、Antigravity 余量额度卡片、全 Agent 累计统计（含各 Agent 缓存%）
       expect(find.byKey(const ValueKey('agent-pane-usage')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('agent-pane-usage')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('agent-session-usage-card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('agy-quota-card')), findsOneWidget);
+      expect(find.text('Antigravity 余量额度'), findsOneWidget);
+      expect(find.text('Gemini 模型'), findsOneWidget);
+      expect(find.text('Claude 与 GPT 模型'), findsOneWidget);
+      expect(find.textContaining('剩余 56%'), findsOneWidget);
+      expect(find.textContaining('剩余 69%'), findsOneWidget);
       expect(find.byKey(const ValueKey('agent-usage-ledger-card')), findsOneWidget);
       expect(find.text('全 Agent 累计统计'), findsOneWidget);
       expect(find.text('Antigravity'), findsOneWidget);
       expect(find.text('MiniMax Code'), findsOneWidget);
+      expect(find.textContaining('缓存 72%'), findsOneWidget);
     });
   });
 }

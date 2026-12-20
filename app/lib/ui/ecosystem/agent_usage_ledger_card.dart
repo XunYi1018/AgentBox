@@ -417,6 +417,10 @@ class _AgentBreakdownRow extends StatelessWidget {
       '${bucket.turns}轮',
       if (bucket.steps > 0) '${bucket.steps}步',
       if (bucket.changedFiles > 0) '${bucket.changedFiles}文件',
+      if (bucket.cacheHitRate case final rate?)
+        '缓存 ${formatPercent(rate)}'
+      else if (bucket.cacheRead > 0)
+        '缓存 ${formatTokens(bucket.cacheRead)}',
       if (speed != null) '$speed t/s',
     ].join(' · ');
     return Column(
