@@ -1306,7 +1306,17 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
 
     async handle(req, res, pathname, url) {
       if (!pathname.startsWith(ECOSYSTEM_PREFIX)) return false;
-      const sub = pathname.slice(ECOSYSTEM_PREFIX.length) || '/';
+      let sub = pathname.slice(ECOSYSTEM_PREFIX.length) || '/';
+      let searchParams = url?.searchParams;
+      // 兼容旧客户端误将 `?k=v` 拼入 path 导致 `%3F` 进入 pathname 的情况
+      const encodedQ = sub.search(/%3f/i);
+      if (encodedQ !== -1) {
+        try {
+          const rawQuery = decodeURIComponent(sub.slice(encodedQ + 3));
+          sub = sub.slice(0, encodedQ) || '/';
+          searchParams = new URLSearchParams(rawQuery);
+        } catch { /* ignore malformed */ }
+      }
 
       try {
         // 1. 便携配置快照导出 / 导入
@@ -1379,7 +1389,7 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
         // 6. 内置 CLI 统一版本与更新中心
         if (sub === '/cli/status' && req.method === 'GET') {
           const env = await getEnv();
-          const checkLatest = url?.searchParams?.get('checkLatest') === '1';
+          const checkLatest = searchParams?.get('checkLatest') === '1';
           send(res, 200, await getCliStatus(dataRoot, env, { checkLatest }));
           return true;
         }
@@ -1420,7 +1430,7 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
 
         // 7. 多 Agent 上下文长度与自动压缩调节
         if (sub === '/context-config' && req.method === 'GET') {
-          const backend = String(url?.searchParams?.get('backend') ?? '').trim();
+          const backend = String(searchParams?.get('backend') ?? '').trim();
           if (!backend) {
             error(res, 400, 'bad-request', '缺少 backend 参数');
             return true;

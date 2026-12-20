@@ -346,7 +346,7 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
               const PillSegment(null, '默认'),
               for (final p in cfg.presets) PillSegment(p.id, p.label),
             ],
-            selected: defaultPick,
+            selected: cfg.presets.any((p) => p.id == defaultPick) ? defaultPick : null,
             onChanged: (next) => unawaited(_pickMcodeDefault(next)),
           ),
           const SizedBox(height: 6),

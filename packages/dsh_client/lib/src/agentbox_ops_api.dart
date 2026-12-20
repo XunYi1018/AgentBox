@@ -530,7 +530,8 @@ extension AgentBoxOpsApi on DshClient {
   Future<CliCenterSnapshot> cliCenterStatus({bool checkLatest = false}) async {
     final conn = await _opsConnection();
     final res = await conn.get(
-      '$ecosystemApiPrefix/cli/status${checkLatest ? '?checkLatest=1' : ''}',
+      '$ecosystemApiPrefix/cli/status',
+      query: checkLatest ? const {'checkLatest': '1'} : null,
       timeout: const Duration(seconds: 25),
     );
     return CliCenterSnapshot.fromJson(_decodeOps('/cli/status', res));
@@ -582,8 +583,11 @@ extension AgentBoxOpsApi on DshClient {
   // 7. 多 Agent 上下文长度与自动压缩调节
   Future<AgentContextConfig> getAgentContextConfig(String backendId) async {
     final conn = await _opsConnection();
-    final encoded = Uri.encodeQueryComponent(backendId);
-    final res = await conn.get('$ecosystemApiPrefix/context-config?backend=$encoded', timeout: const Duration(seconds: 15));
+    final res = await conn.get(
+      '$ecosystemApiPrefix/context-config',
+      query: {'backend': backendId},
+      timeout: const Duration(seconds: 15),
+    );
     return AgentContextConfig.fromJson(_decodeOps('/context-config', res));
   }
 

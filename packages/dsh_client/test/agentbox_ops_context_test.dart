@@ -1,0 +1,95 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dsh_client/dsh_client.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('AgentBoxOpsApi passes query parameters cleanly without percent-encoding ?', () async {
+    String? seenPath;
+    String? seenBackend;
+    String? seenCheckLatest;
+    Map<String, Object?>? postedBody;
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      seenPath = req.uri.path;
+      if (req.uri.path == '/dsh-go/v1/ecosystem/context-config' && req.method == 'GET') {
+        seenBackend = req.uri.queryParameters['backend'];
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'backendId': seenBackend,
+            'mode': 'live-acp',
+            'supportsLiveSwitch': true,
+            'defaultContextWindow': '1000000',
+            'presets': [
+              {'id': '400000', 'label': '400K'},
+              {'id': '512000', 'label': '512K'},
+              {'id': '1000000', 'label': '1M'},
+            ],
+          }));
+      } else if (req.uri.path == '/dsh-go/v1/ecosystem/context-config' && req.method == 'POST') {
+        final raw = await utf8.decoder.bind(req).join();
+        postedBody = (jsonDecode(raw) as Map).cast<String, Object?>();
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'ok': true,
+            'restarted': 1,
+            'config': {
+              'backendId': postedBody?['backend'],
+              'mode': 'agy-override',
+              'agyAutoCompactOverride': postedBody?['agyAutoCompactOverride'],
+            },
+          }));
+      } else if (req.uri.path == '/dsh-go/v1/ecosystem/cli/status' && req.method == 'GET') {
+        seenCheckLatest = req.uri.queryParameters['checkLatest'];
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'agyAutoUpdateDisabled': false,
+            'agyRollbackAvailable': false,
+            'clis': const <Object?>[],
+          }));
+      } else {
+        req.response
+          ..statusCode = 404
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'error': {'code': 'not-found', 'message': 'unexpected path: ${req.uri}'},
+          }));
+      }
+      await req.response.close();
+    });
+
+    final conn = DshConnection(Uri.parse('http://127.0.0.1:${server.port}'));
+    addTearDown(conn.close);
+    final client = DshClient(conn);
+
+    final cfg = await client.getAgentContextConfig('acp:mcode');
+    expect(seenPath, '/dsh-go/v1/ecosystem/context-config');
+    expect(seenBackend, 'acp:mcode');
+    expect(cfg.backendId, 'acp:mcode');
+    expect(cfg.mode, 'live-acp');
+    expect(cfg.defaultContextWindow, '1000000');
+
+    final updated = await client.updateAgentContextConfig(
+      'acp:agy',
+      {'agyAutoCompactOverride': '800K'},
+      restartSessions: true,
+    );
+    expect(updated.restarted, 1);
+    expect(updated.config.agyAutoCompactOverride, '800K');
+    expect(postedBody?['backend'], 'acp:agy');
+    expect(postedBody?['restartSessions'], isTrue);
+
+    await client.cliCenterStatus(checkLatest: true);
+    expect(seenPath, '/dsh-go/v1/ecosystem/cli/status');
+    expect(seenCheckLatest, '1');
+  });
+}
