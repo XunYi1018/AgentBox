@@ -15,6 +15,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { agyRelease, checkAgentUpdate, installAgent } from './agents/agent-install.js';
 import { readCliPolicy, writeCliPolicy } from './agentbox-migrations.js';
+import { getAgentContextConfig, updateAgentContextConfig } from './agentbox-context.js';
 import {
   discoverBuiltinAndPluginMcps,
   ECOSYSTEM_PREFIX,
@@ -56,6 +57,7 @@ const PORTABLE_SINGLE_FILES = [
   '.dsh-go/agents/mcp-builtin-overrides.json',
   '.dsh-go/agents/skills-meta.json',
   '.dsh-go/cli-policy.json',
+  '.dsh-go/agentbox-context-prefs.json',
   '.pi/agent/settings.json',
   '.pi/agent/models.json',
   '.pi/agent/mcp.json',
@@ -1413,6 +1415,37 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
           const env = await getEnv();
           const status = await getCliStatus(dataRoot, env, { checkLatest: false });
           send(res, 200, { ok: true, status });
+          return true;
+        }
+
+        // 7. 多 Agent 上下文长度与自动压缩调节
+        if (sub === '/context-config' && req.method === 'GET') {
+          const backend = String(url?.searchParams?.get('backend') ?? '').trim();
+          if (!backend) {
+            error(res, 400, 'bad-request', '缺少 backend 参数');
+            return true;
+          }
+          const env = await getEnv();
+          const dataDir = join(dataRoot, 'backends', backend.replace(/[^A-Za-z0-9._-]/g, '-'));
+          send(res, 200, getAgentContextConfig(dataRoot, backend, { dataDir, env }));
+          return true;
+        }
+        if (sub === '/context-config' && req.method === 'POST') {
+          const body = await readJson(req, 32 * 1024);
+          const backend = String(body.backend ?? '').trim();
+          if (!backend) {
+            error(res, 400, 'bad-request', '缺少 backend 参数');
+            return true;
+          }
+          const env = await getEnv();
+          const dataDir = join(dataRoot, 'backends', backend.replace(/[^A-Za-z0-9._-]/g, '-'));
+          const config = updateAgentContextConfig(dataRoot, backend, body, { dataDir, env });
+          let restarted = 0;
+          if (body.restartSessions === true && getHub?.()) {
+            const closed = await getHub().closeAll(backend).catch(() => ({ closed: 0 }));
+            restarted = closed?.closed ?? 0;
+          }
+          send(res, 200, { ok: true, config, restarted });
           return true;
         }
 

@@ -58,7 +58,7 @@ flowchart TB
 | 上游文件 | AgentBox 挂载点 | 作用 |
 |---|---|---|
 | `runtime/agent-host/lib/server.js` | `runAgentBoxMigrations(dataRoot, ...)`（1 行）、`workspaceRoutes.handle(...)`（1 行）、`opsRoutes.handle(...)`（1 行）、`ecosystemRoutes.handle(...)`（1 行）、`opsRoutes.dispose()`（1 行） | 启动迁移守卫、独立工作区/目录浏览 RPC、运维增强路由、生态管理路由、退出清理 |
-| `runtime/agent-host/lib/agents/hub.js` | `normalizeContextBatch` / `normalizeContextUsageSummary`（4 处极薄挂载点） | 修正 Antigravity 服务端自动压缩有效上限（512K/256K）与 DSH 模型容量即时同步 |
+| `runtime/agent-host/lib/agents/hub.js` | `normalizeContextBatch` / `normalizeContextUsageSummary` / `contextEnvOverridesFor` / `setContextWindow` | Antigravity 上限归一化与多 Agent 上下文长度实时/持久化调节 |
 | `runtime/agent-host/lib/agents/agent-install.js` | `installAgy()` 覆盖前复制 `/usr/local/bin/agy` → `agy.old` | 升级失败一键回滚保护 |
 | `packages/dsh_client/lib/dsh_client.dart` | `export 'src/ecosystem_api.dart';`、`export 'src/agentbox_ops_api.dart';` | 导出 AgentBox 客户端 API |
 | `app/lib/runtime/runtime_bridge.dart` & `runtime_state.dart` | Root 模式 / 宿主桥 / 宿主安全审计 / 容器脱敏导出 MethodChannel 封装 | Flutter ↔ Kotlin 原生能力桥 |

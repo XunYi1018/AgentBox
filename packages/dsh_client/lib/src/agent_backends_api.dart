@@ -505,6 +505,8 @@ class AgentSessionCapabilities {
     this.syntheticBypass = false,
     this.effort,
     this.efforts = const [],
+    this.contextWindow,
+    this.contextWindows = const [],
     this.commands = const [],
     this.compact = false,
     this.init = false,
@@ -528,6 +530,7 @@ class AgentSessionCapabilities {
     final models = asMap(map['models']);
     final modes = asMap(map['modes']);
     final effort = asMap(map['effort']);
+    final contextWindow = asMap(map['contextWindow']);
     return AgentSessionCapabilities(
       permissions: asBool(map['permissions']) ?? false,
       questions: asBool(map['questions']) ?? false,
@@ -539,6 +542,8 @@ class AgentSessionCapabilities {
       syntheticBypass: asBool(map['syntheticBypass']) ?? asBool(modes?['syntheticBypass']) ?? false,
       effort: asString(effort?['current']),
       efforts: asListOrEmpty(effort?['levels']).map(AgentOption.fromJson).toList(growable: false),
+      contextWindow: asString(contextWindow?['current']),
+      contextWindows: asListOrEmpty(contextWindow?['options']).map(AgentOption.fromJson).toList(growable: false),
       commands: asListOrEmpty(map['commands']).map(AgentCommand.fromJson).toList(growable: false),
       compact: asBool(map['compact']) ?? false,
       init: asBool(map['init']) ?? false,
@@ -578,6 +583,10 @@ class AgentSessionCapabilities {
   /// Reasoning effort; empty [efforts] when the model has no such knob.
   final String? effort;
   final List<AgentOption> efforts;
+
+  /// Live selectable context window tiers (e.g. MiniMax Code `400K`/`512K`/`1M`).
+  final String? contextWindow;
+  final List<AgentOption> contextWindows;
   final List<AgentCommand> commands;
   final bool compact;
   final bool init;
@@ -620,6 +629,8 @@ class AgentSessionCapabilities {
     String? mode,
     bool? syntheticBypass,
     Object? effort = _keep,
+    Object? contextWindow = _keep,
+    List<AgentOption>? contextWindows,
     List<AgentCommand>? commands,
   }) => AgentSessionCapabilities(
     permissions: permissions,
@@ -632,6 +643,8 @@ class AgentSessionCapabilities {
     syntheticBypass: syntheticBypass ?? this.syntheticBypass,
     effort: identical(effort, _keep) ? this.effort : effort as String?,
     efforts: efforts,
+    contextWindow: identical(contextWindow, _keep) ? this.contextWindow : contextWindow as String?,
+    contextWindows: contextWindows ?? this.contextWindows,
     commands: commands ?? this.commands,
     compact: compact,
     init: init,
@@ -1056,6 +1069,17 @@ class AgentChannel {
 
   /// Null goes back to the backend's default.
   Future<void> setEffort(String key, String? effort) => request('effort', {'key': key, 'effort': effort});
+
+  /// Refreshes the live session's current capabilities (e.g. after switching models).
+  Future<AgentSessionCapabilities> capabilities(String key) async =>
+      AgentSessionCapabilities.fromJson(await request('capabilities', {'key': key}));
+
+  /// Switches the live session's selectable context window (e.g. MiniMax Code `400000` / `512000` / `1000000`).
+  Future<AgentSessionCapabilities?> setContextWindow(String key, String value) async {
+    final reply = asMap(await request('context-window', {'key': key, 'value': value}));
+    final caps = asMap(reply?['capabilities']);
+    return caps == null ? null : AgentSessionCapabilities.fromJson(caps);
+  }
 
   Future<void> compact(String key) => request('compact', {'key': key}, timeout: const Duration(minutes: 5));
 

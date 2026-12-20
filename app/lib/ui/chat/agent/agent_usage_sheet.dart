@@ -28,13 +28,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/agent_backend_state.dart';
+import '../../../state/agent_settings_state.dart' show pickAgentContextWindow;
 import '../../common/app_dialog.dart';
 import '../../common/app_sheet.dart';
 import '../../common/expand_reveal.dart';
+import '../../common/segmented_pill.dart';
 import '../../common/sheet_title_bar.dart';
 import '../../common/smooth_size.dart';
 import '../../features/feature_format.dart' show formatWhen;
 import '../../providers/provider_widgets.dart' show FormSmallButton;
+import '../../remote/agent_context_tuning_sheet.dart';
 import '../../settings/settings_widgets.dart' show InfoRow, SettingsTile;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -180,6 +183,45 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
               max: transcript.contextMax ?? _usage?.max,
               categories: _usage?.categories ?? const [],
               detail: _usage,
+            ),
+            if (view.capabilities.contextWindows.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '上下文长度（当前会话即时切换）',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+                    ),
+                    const SizedBox(height: 8),
+                    SegmentedPill<String>(
+                      height: 36,
+                      segments: [
+                        for (final o in view.capabilities.contextWindows) PillSegment(o.id, o.label),
+                      ],
+                      selected: view.capabilities.contextWindows.any((o) => o.id == view.contextWindow)
+                          ? view.contextWindow!
+                          : view.capabilities.contextWindows.first.id,
+                      onChanged: (next) => unawaited(pickAgentContextWindow(ref, next)),
+                    ),
+                  ],
+                ),
+              ),
+            SettingsTile(
+              icon: AppIcons.configure,
+              tinted: false,
+              title: '调节上下文长度与压缩策略',
+              subtitle: view.capabilities.contextWindows.isNotEmpty
+                  ? '设置新对话默认窗口（如 1M 长上下文）'
+                  : '自定义当前 Agent 上下文窗口或自动压缩阈值',
+              onTap: () => unawaited(
+                showAgentContextTuningSheet(
+                  context,
+                  backendId: view.backendId,
+                  currentModel: view.model,
+                ),
+              ),
             ),
             if (view.capabilities.compact)
               SettingsTile(

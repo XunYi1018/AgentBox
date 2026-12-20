@@ -578,4 +578,162 @@ extension AgentBoxOpsApi on DshClient {
     final map = _decodeOps('/cli/rollback', res);
     return CliCenterSnapshot.fromJson(map['status']);
   }
+
+  // 7. 多 Agent 上下文长度与自动压缩调节
+  Future<AgentContextConfig> getAgentContextConfig(String backendId) async {
+    final conn = await _opsConnection();
+    final encoded = Uri.encodeQueryComponent(backendId);
+    final res = await conn.get('$ecosystemApiPrefix/context-config?backend=$encoded', timeout: const Duration(seconds: 15));
+    return AgentContextConfig.fromJson(_decodeOps('/context-config', res));
+  }
+
+  Future<({AgentContextConfig config, int restarted})> updateAgentContextConfig(
+    String backendId,
+    Map<String, Object?> patch, {
+    bool restartSessions = false,
+  }) async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/context-config',
+      {'backend': backendId, ...patch, if (restartSessions) 'restartSessions': true},
+      timeout: const Duration(seconds: 25),
+    );
+    final map = _decodeOps('/context-config', res);
+    return (
+      config: AgentContextConfig.fromJson(map['config']),
+      restarted: (map['restarted'] is num) ? (map['restarted']! as num).toInt() : 0,
+    );
+  }
+}
+
+class PiContextModelItem {
+  const PiContextModelItem({
+    required this.provider,
+    required this.providerName,
+    required this.id,
+    required this.fullId,
+    required this.name,
+    this.contextWindow,
+    this.maxTokens,
+  });
+
+  final String provider;
+  final String providerName;
+  final String id;
+  final String fullId;
+  final String name;
+  final int? contextWindow;
+  final int? maxTokens;
+
+  factory PiContextModelItem.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return PiContextModelItem(
+      provider: asString(m['provider']) ?? '',
+      providerName: asString(m['providerName']) ?? asString(m['provider']) ?? '',
+      id: asString(m['id']) ?? '',
+      fullId: asString(m['fullId']) ?? '',
+      name: asString(m['name']) ?? asString(m['id']) ?? '',
+      contextWindow: asInt(m['contextWindow']),
+      maxTokens: asInt(m['maxTokens']),
+    );
+  }
+}
+
+class DshCompactionConfig {
+  const DshCompactionConfig({
+    this.auto = true,
+    this.thresholdRatio = 0.8,
+    this.custom = false,
+    this.path = '',
+  });
+
+  final bool auto;
+  final double thresholdRatio;
+  final bool custom;
+  final String path;
+
+  factory DshCompactionConfig.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return DshCompactionConfig(
+      auto: m['auto'] != false,
+      thresholdRatio: (m['thresholdRatio'] is num) ? (m['thresholdRatio']! as num).toDouble() : 0.8,
+      custom: m['custom'] == true,
+      path: asString(m['path']) ?? '',
+    );
+  }
+}
+
+class CodexContextConfig {
+  const CodexContextConfig({
+    this.modelContextWindow,
+    this.autoCompactTokenLimit,
+    this.path = '',
+  });
+
+  final int? modelContextWindow;
+  final int? autoCompactTokenLimit;
+  final String path;
+
+  factory CodexContextConfig.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return CodexContextConfig(
+      modelContextWindow: asInt(m['modelContextWindow']),
+      autoCompactTokenLimit: asInt(m['autoCompactTokenLimit']),
+      path: asString(m['path']) ?? '',
+    );
+  }
+}
+
+class AgentContextConfig {
+  const AgentContextConfig({
+    required this.backendId,
+    required this.mode,
+    this.supportsLiveSwitch = false,
+    this.defaultContextWindow,
+    this.presets = const [],
+    this.piModels = const [],
+    this.dsh,
+    this.apiKeyMode = false,
+    this.agyAutoCompactOverride,
+    this.defaultGeminiWindow = 512000,
+    this.defaultClaudeWindow = 256000,
+    this.claudeAutoCompactPct,
+    this.codex,
+  });
+
+  final String backendId;
+  final String mode;
+  final bool supportsLiveSwitch;
+  final String? defaultContextWindow;
+  final List<({String id, String label})> presets;
+  final List<PiContextModelItem> piModels;
+  final DshCompactionConfig? dsh;
+  final bool apiKeyMode;
+  final String? agyAutoCompactOverride;
+  final int defaultGeminiWindow;
+  final int defaultClaudeWindow;
+  final int? claudeAutoCompactPct;
+  final CodexContextConfig? codex;
+
+  factory AgentContextConfig.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return AgentContextConfig(
+      backendId: asString(m['backendId']) ?? '',
+      mode: asString(m['mode']) ?? 'unsupported',
+      supportsLiveSwitch: m['supportsLiveSwitch'] == true,
+      defaultContextWindow: asString(m['defaultContextWindow']),
+      presets: [
+        for (final p in asListOrEmpty(m['presets']))
+          (id: asString(asMapOrEmpty(p)['id']) ?? '', label: asString(asMapOrEmpty(p)['label']) ?? ''),
+      ],
+      piModels: asListOrEmpty(m['models']).map(PiContextModelItem.fromJson).toList(growable: false),
+      dsh: m['dsh'] is Map ? DshCompactionConfig.fromJson(m['dsh']) : null,
+      apiKeyMode: m['apiKeyMode'] == true,
+      agyAutoCompactOverride: asString(m['agyAutoCompactOverride']),
+      defaultGeminiWindow: asInt(m['defaultGeminiWindow']) ?? 512000,
+      defaultClaudeWindow: asInt(m['defaultClaudeWindow']) ?? 256000,
+      claudeAutoCompactPct: asInt(m['claudeAutoCompactPct']),
+      codex: m['codex'] is Map ? CodexContextConfig.fromJson(m['codex']) : null,
+    );
+  }
 }

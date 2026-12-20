@@ -33,6 +33,7 @@ import '../../common/app_sheet.dart';
 import '../../common/segmented_pill.dart';
 import '../../common/sheet_title_bar.dart';
 import '../../common/smooth_size.dart';
+import '../../remote/agent_context_tuning_sheet.dart';
 import '../../remote/agent_settings_page.dart';
 import '../../remote/channels/agent_route_chip.dart';
 import '../../remote/channels/channel_bits.dart' show agentHasChannels;
@@ -159,6 +160,9 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
   /// Picked here and not yet applied; `(null,)` is the agent's default.
   (String?,)? _effort;
 
+  /// Picked context window tier not yet applied.
+  (String?,)? _contextWindow;
+
   /// Closes the sheet once the depth's thumb has landed.
   Timer? _close;
 
@@ -186,6 +190,13 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
     if (mounted) setState(() => _effort = null);
   }
 
+  Future<void> _pickContextWindow(String? value) async {
+    Feel.tick();
+    setState(() => _contextWindow = (value,));
+    await pickAgentContextWindow(ref, value);
+    if (mounted) setState(() => _contextWindow = null);
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -210,6 +221,9 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
     final model = _model ?? view.model;
     final efforts = caps.efforts;
     final effort = _effort == null ? view.effort : _effort!.$1;
+    final contextWindows = caps.contextWindows;
+    final contextWindow = _contextWindow == null ? view.contextWindow : _contextWindow!.$1;
+    final supportsContextTuning = const {'acp:mcode', 'acp:pi', 'acp:dsh', 'acp:agy', 'claude', 'codex'}.contains(view.backendId);
     const inset = SheetTitleBar.inset;
 
     return SafeArea(
@@ -289,20 +303,85 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
                 ),
               ),
             ],
-            const SizedBox(height: 12),
-            // As 「管理模型 ›」 under DSH's: the agent's settings, over the sheet.
-            Center(
-              child: TextButton(
-                onPressed: () => unawaited(Navigator.of(context).push(AgentSettingsPage.route(view.backendId))),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+            if (contextWindows.isNotEmpty) ...[
+              if (models.isNotEmpty || efforts.isNotEmpty) const SizedBox(height: 16),
+              const SheetSectionLabel('上下文长度'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: inset),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(l10n.agentSettingsTitle),
-                    const SizedBox(width: 2),
-                    const Icon(AppIcons.disclosure, size: 14),
+                    if (view.started)
+                      SegmentedPill<String>(
+                        height: 40,
+                        segments: [for (final o in contextWindows) PillSegment(o.id, o.label)],
+                        selected: contextWindows.any((o) => o.id == contextWindow)
+                            ? contextWindow!
+                            : contextWindows.first.id,
+                        onChanged: (next) => unawaited(_pickContextWindow(next)),
+                      )
+                    else
+                      SegmentedPill<String?>(
+                        height: 40,
+                        segments: [
+                          PillSegment(null, l10n.commonDefault),
+                          for (final o in contextWindows) PillSegment(o.id, o.label),
+                        ],
+                        selected: contextWindows.any((o) => o.id == contextWindow) ? contextWindow : null,
+                        onChanged: (next) => unawaited(_pickContextWindow(next)),
+                      ),
+                    if (contextWindows
+                            .where((o) => o.id == contextWindow)
+                            .firstOrNull
+                            ?.description
+                            ?.isNotEmpty ==
+                        true) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        '该长上下文档位会消耗更多用量；当前会话即时生效。',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+                      ),
+                    ],
                   ],
                 ),
               ),
+            ],
+            const SizedBox(height: 12),
+            // As 「管理模型 ›」 under DSH's: the agent's settings, over the sheet.
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 12,
+              children: [
+                if (supportsContextTuning)
+                  TextButton(
+                    onPressed: () => unawaited(
+                      showAgentContextTuningSheet(
+                        context,
+                        backendId: view.backendId,
+                        currentModel: model,
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('上下文调节'),
+                        SizedBox(width: 2),
+                        Icon(AppIcons.disclosure, size: 14),
+                      ],
+                    ),
+                  ),
+                TextButton(
+                  onPressed: () => unawaited(Navigator.of(context).push(AgentSettingsPage.route(view.backendId))),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(l10n.agentSettingsTitle),
+                      const SizedBox(width: 2),
+                      const Icon(AppIcons.disclosure, size: 14),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ],
         ),

@@ -28102,6 +28102,18 @@ function readSelect(value) {
   }
   return { id: value.id, category: value.category, current: value.currentValue, options };
 }
+function readContextWindowSelect(value) {
+  if (!record4(value) || value.type !== "select" || typeof value.id !== "string" || typeof value.currentValue !== "string" || !Array.isArray(value.options)) return void 0;
+  if (!/^(?:context[_-]?window|context[_-]?length|max[_-]?context)$/iu.test(value.id)) return void 0;
+  const values = value.options.flatMap((option) => record4(option) && Array.isArray(option.options) ? option.options : [option]);
+  const options = [];
+  for (const option of values) {
+    if (!record4(option) || typeof option.value !== "string" || typeof option.name !== "string") continue;
+    options.push({ id: option.value, label: option.name, ...typeof option.description === "string" ? { description: option.description } : {} });
+  }
+  if (options.length === 0) return void 0;
+  return { id: value.id, category: typeof value.category === "string" ? value.category : "model_config", current: value.currentValue, options };
+}
 var AcpConfig = class {
   constructor(request, emit, extras = {}) {
     this.request = request;
@@ -28112,6 +28124,7 @@ var AcpConfig = class {
   emit;
   extras;
   options;
+  contextWindowOption;
   legacyModes;
   legacyModels;
   modeId;
@@ -28226,6 +28239,23 @@ var AcpConfig = class {
       }
     };
   }
+  get contextWindow() {
+    const currentOpt = this.contextWindowOption;
+    if (currentOpt === void 0 || currentOpt.options.length === 0) return void 0;
+    return {
+      list: () => this.contextWindowOption?.options ?? [],
+      current: () => this.contextWindowOption?.current,
+      set: async (value) => {
+        const opt = this.contextWindowOption;
+        if (opt === void 0) throw new Error("ACP contextWindow configuration is unavailable");
+        if (!opt.options.some((choice) => choice.id === value)) throw new Error(`Unsupported ACP contextWindow value: ${value}`);
+        await this.request("session/set_config_option", { configId: opt.id, value }, (result) => {
+          if (!record4(result) || !Array.isArray(result.configOptions)) throw new Error("session/set_config_option returned no configuration snapshot");
+          this.emit(this.replace(result.configOptions, "user"));
+        });
+      }
+    };
+  }
   get models() {
     if (this.find("model") === void 0 && (this.options !== void 0 || !this.legacyModels)) return void 0;
     return {
@@ -28275,6 +28305,14 @@ var AcpConfig = class {
     }
     if (mode !== void 0) events.push({ type: "mode.changed", modeId: this.shown(mode.current) });
     if (effort !== void 0) events.push({ type: "effort.changed", effort: effort.current });
+    this.contextWindowOption = void 0;
+    for (const option of value) {
+      const cw = readContextWindowSelect(option);
+      if (cw !== void 0) {
+        this.contextWindowOption = cw;
+        break;
+      }
+    }
     const contextWindowOption = value.find((option) => record4(option) && typeof option.id === "string" && /^(?:context[_-]?window|context[_-]?length|max[_-]?context)$/iu.test(option.id));
     if (contextWindowOption !== void 0) {
       const parsedWindow = Number.parseInt(String(contextWindowOption.currentValue ?? ""), 10);
@@ -28987,6 +29025,9 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     },
     get effort() {
       return config.effort;
+    },
+    get contextWindow() {
+      return config.contextWindow;
     }
   };
   if (connection.alive) {

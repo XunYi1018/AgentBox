@@ -420,6 +420,12 @@ export function createAgentCommands(hub, {
       if (effort === undefined || effort === '') throw bad('effort must be a level id or null');
       return (await hub.setEffort(str(message.key, 1024) ?? '', effort)) ?? {};
     },
+    async 'context-window'(message) {
+      const value = str(message.value, 128);
+      if (!value) throw bad('value is required');
+      const capabilities = await hub.setContextWindow(str(message.key, 1024) ?? '', value);
+      return { capabilities };
+    },
     async compact(message) {
       await hub.compact(str(message.key, 1024) ?? '');
       return {};

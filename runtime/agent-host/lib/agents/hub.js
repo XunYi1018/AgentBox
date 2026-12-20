@@ -58,7 +58,7 @@ import { SessionSettings } from './session-settings.js';
 import { FileUploads } from './file-upload.js';
 import { readInstructionFile, writeInstructionFile } from './instruction-files.js';
 import { newId } from '../hive/feed.js';
-import { isAgyApiKeyMode, normalizeContextBatch, normalizeContextUsageSummary } from '../agentbox-context.js';
+import { contextEnvOverridesFor, isAgyApiKeyMode, normalizeContextBatch, normalizeContextUsageSummary } from '../agentbox-context.js';
 import { Node } from '../hive/node.js';
 
 export { AgentError };
@@ -340,7 +340,7 @@ export class AgentHub {
     let wrapped;
     if (spec.key === 'agy') {
       wrapped = attachPresetAcpChannel(spec, {
-        resolveEnv: () => ({ ...this.#cliEnvDelta(), ...this.#resolveAgyEnv(module) }),
+        resolveEnv: () => ({ ...this.#cliEnvDelta(), ...contextEnvOverridesFor(this.#dataRoot, 'acp:agy'), ...this.#resolveAgyEnv(module) }),
       });
       wrapped = this.#applyCommandOverride(wrapped, backendId, true);
     } else if (spec.key === 'gemini' || spec.key === 'opencode') {
@@ -426,7 +426,7 @@ export class AgentHub {
     let env;
     if (!isAcp) {
       const baseEnv = envSnapshot?.env ?? this.#cliEnv.cachedEnv();
-      const overrides = {};
+      const overrides = { ...contextEnvOverridesFor(this.#dataRoot, backendId) };
       if (overridePath) {
         if (backendId === 'claude') overrides.CLAUDE_CODE_EXECUTABLE = overridePath;
         else if (backendId === 'codex') overrides.CODEX_EXECUTABLE = overridePath;
@@ -1218,7 +1218,7 @@ export class AgentHub {
     const preview = await backend.catalog.preview(sessionId, { cwd, limit });
     // null survives JSON; a session the backend cannot read is not an empty one.
     if (preview === undefined) return null;
-    const env = this.#cliEnv.cachedEnv();
+    const env = { ...this.#cliEnv.cachedEnv(), ...contextEnvOverridesFor(this.#dataRoot, backendId) };
     const agyApiKeyMode = backendId === 'acp:agy' ? isAgyApiKeyMode({ dataDir: this.#dataDir('acp:agy'), env }) : false;
     const normalized = normalizeContextBatch({ backendId, model: null }, preview.events, { env, agyApiKeyMode });
     return {
@@ -1491,6 +1491,7 @@ export class AgentHub {
       modes,
       ...(live.syntheticBypass ? { syntheticBypass: true } : {}),
       effort: capabilities.effort === undefined ? null : { current: capabilities.effort.current() ?? null, levels: capabilities.effort.levels().map(levelOf) },
+      contextWindow: capabilities.contextWindow === undefined ? null : { current: capabilities.contextWindow.current() ?? null, options: capabilities.contextWindow.list() },
       commands: await commandsOf(capabilities),
       auth: capabilities.auth === undefined ? null : { login: typeof capabilities.auth.login === 'function' },
     };
@@ -1818,6 +1819,11 @@ export class AgentHub {
     return this.#capability(key, 'effort', 'has no effort levels').set(effort);
   }
 
+  async setContextWindow(key, value) {
+    await this.#capability(key, 'contextWindow', 'has no selectable context windows').set(value);
+    return this.capabilities(key);
+  }
+
   async compact(key) {
     await this.#capability(key, 'compact', 'cannot compact').run();
   }
@@ -1830,7 +1836,8 @@ export class AgentHub {
   async contextUsage(key, detail = 'summary') {
     const live = this.#require(key);
     const summary = await this.#capability(key, 'context', 'does not report context usage').usage(detail);
-    return normalizeContextUsageSummary(live, summary, { env: this.#cliEnv.cachedEnv(), agyApiKeyMode: live.agyApiKeyMode });
+    const env = { ...this.#cliEnv.cachedEnv(), ...contextEnvOverridesFor(this.#dataRoot, live.backendId) };
+    return normalizeContextUsageSummary(live, summary, { env, agyApiKeyMode: live.agyApiKeyMode });
   }
 
   /** `set` (with an objective and optional token budget), `pause`, `resume` or `clear`; the goal comes back as goal events. */
@@ -2161,7 +2168,8 @@ export class AgentHub {
       live.contextReads += 1; // a read asked before this response is older than it
       return [event, { type: 'context.usage', used }];
     });
-    return normalizeContextBatch(live, expanded, { env: this.#cliEnv.cachedEnv(), agyApiKeyMode: live.agyApiKeyMode });
+    const env = { ...this.#cliEnv.cachedEnv(), ...contextEnvOverridesFor(this.#dataRoot, live.backendId) };
+    return normalizeContextBatch(live, expanded, { env, agyApiKeyMode: live.agyApiKeyMode });
   }
 
   /** Ask the backend for its own count and window size, for clients that only listen. */
@@ -2172,7 +2180,8 @@ export class AgentHub {
     Promise.resolve().then(() => context.usage('summary')).then(({ used, max }) => {
       if (live.tellsContext || !(max > 0)) return;
       const event = read === live.contextReads ? { type: 'context.usage', used, max } : { type: 'context.capacity', contextWindow: max };
-      this.#publish(live, normalizeContextBatch(live, [event], { env: this.#cliEnv.cachedEnv(), agyApiKeyMode: live.agyApiKeyMode }));
+      const env = { ...this.#cliEnv.cachedEnv(), ...contextEnvOverridesFor(this.#dataRoot, live.backendId) };
+      this.#publish(live, normalizeContextBatch(live, [event], { env, agyApiKeyMode: live.agyApiKeyMode }));
     }).catch(error => this.#logger?.debug?.(`agents: context usage failed (${error?.message ?? error})`));
   }
 

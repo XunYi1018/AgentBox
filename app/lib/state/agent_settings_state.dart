@@ -108,11 +108,13 @@ class AgentChatDefaults {
     this.model,
     this.mode,
     this.effort,
+    this.contextWindow,
     this.loaded = false,
     this.learned = false,
     this.models = const [],
     this.modes = const [],
     this.efforts = const [],
+    this.contextWindows = const [],
     this.images = false,
     this.commands = const [],
   });
@@ -127,11 +129,13 @@ class AgentChatDefaults {
       model: pick('model'),
       mode: pick('mode'),
       effort: pick('effort'),
+      contextWindow: pick('contextWindow'),
       loaded: true,
       learned: map['learned'] == true,
       models: options('models'),
       modes: options('modes'),
       efforts: options('efforts'),
+      contextWindows: options('contextWindows'),
       images: map['images'] == true,
       commands: [
         for (final command in map['commands'] is List ? map['commands'] as List : const [])
@@ -143,6 +147,7 @@ class AgentChatDefaults {
   final String? model;
   final String? mode;
   final String? effort;
+  final String? contextWindow;
 
   /// True once local storage has been read (prevents syncing empty defaults before load).
   final bool loaded;
@@ -153,6 +158,7 @@ class AgentChatDefaults {
   final List<AgentOption> models;
   final List<AgentOption> modes;
   final List<AgentOption> efforts;
+  final List<AgentOption> contextWindows;
 
   /// The last session took pictures.
   final bool images;
@@ -169,10 +175,12 @@ class AgentChatDefaults {
       'model': ?model,
       'mode': ?mode,
       'effort': ?effort,
+      'contextWindow': ?contextWindow,
       'learned': learned,
       'models': rows(models),
       'modes': rows(modes),
       'efforts': rows(efforts),
+      'contextWindows': rows(contextWindows),
       'images': images,
       'commands': [
         for (final command in commands)
@@ -276,16 +284,23 @@ class AgentHostDefaultsController extends Notifier<AgentChatDefaults> {
   }
 
   /// A pick for new chats; null leaves that one to the agent.
-  Future<void> pick({Object? model = _keep, Object? mode = _keep, Object? effort = _keep}) => _update(
+  Future<void> pick({
+    Object? model = _keep,
+    Object? mode = _keep,
+    Object? effort = _keep,
+    Object? contextWindow = _keep,
+  }) => _update(
     (d) => AgentChatDefaults(
       model: identical(model, _keep) ? d.model : model as String?,
       mode: identical(mode, _keep) ? d.mode : mode as String?,
       effort: identical(effort, _keep) ? d.effort : effort as String?,
+      contextWindow: identical(contextWindow, _keep) ? d.contextWindow : contextWindow as String?,
       loaded: true,
       learned: d.learned,
       models: d.models,
       modes: d.modes,
       efforts: d.efforts,
+      contextWindows: d.contextWindows,
       images: d.images,
       commands: d.commands,
     ),
@@ -298,11 +313,13 @@ class AgentHostDefaultsController extends Notifier<AgentChatDefaults> {
       model: d.model,
       mode: d.mode,
       effort: d.effort,
+      contextWindow: d.contextWindow,
       loaded: true,
       learned: true,
       models: caps.models,
       modes: caps.modes,
       efforts: caps.efforts,
+      contextWindows: caps.contextWindows,
       images: caps.images,
       commands: caps.commands.isEmpty ? d.commands : caps.commands,
     ),
@@ -314,11 +331,13 @@ class AgentHostDefaultsController extends Notifier<AgentChatDefaults> {
       model: d.model,
       mode: d.mode,
       effort: d.effort,
+      contextWindow: d.contextWindow,
       loaded: true,
       learned: d.learned,
       models: d.models,
       modes: d.modes,
       efforts: d.efforts,
+      contextWindows: d.contextWindows,
       images: d.images,
       commands: commands,
     ),
@@ -357,9 +376,14 @@ class AgentChatDefaultsController extends Notifier<AgentChatDefaults> {
   }
 
   /// A pick for new chats; null leaves that one to the agent.
-  Future<void> pick({Object? model = _keep, Object? mode = _keep, Object? effort = _keep}) => ref
+  Future<void> pick({
+    Object? model = _keep,
+    Object? mode = _keep,
+    Object? effort = _keep,
+    Object? contextWindow = _keep,
+  }) => ref
       .read(agentHostDefaultsProvider((host: _host, backend: _backend)).notifier)
-      .pick(model: model, mode: mode, effort: effort);
+      .pick(model: model, mode: mode, effort: effort, contextWindow: contextWindow);
 
   /// Keeps what an open session of this agent offers. A session that listed
   /// no commands (it may not have got to it yet) leaves the last list alone.
@@ -398,6 +422,8 @@ final agentChatControlsProvider = Provider<({AgentChatView view, bool unknown})>
         modes: modes,
         effort: defaults.effort,
         efforts: defaults.efforts,
+        contextWindow: defaults.contextWindow,
+        contextWindows: defaults.contextWindows,
       ),
     ),
     unknown: !defaults.learned,
@@ -417,6 +443,13 @@ Future<void> pickAgentEffort(WidgetRef ref, String? effort) {
   final view = ref.read(agentChatProvider);
   if (view.started) return ref.read(agentChatProvider.notifier).setEffort(effort);
   return ref.read(agentChatDefaultsProvider(view.backendId).notifier).pick(effort: effort);
+}
+
+/// 切换当前会话（或新对话默认）的上下文窗口档位（如 MiniMax Code 的 400K / 512K / 1M）。
+Future<void> pickAgentContextWindow(WidgetRef ref, String? value) {
+  final view = ref.read(agentChatProvider);
+  if (view.started && value != null) return ref.read(agentChatProvider.notifier).setContextWindow(value);
+  return ref.read(agentChatDefaultsProvider(view.backendId).notifier).pick(contextWindow: value);
 }
 
 /// Picks the permission mode: switches a live session (returning an error

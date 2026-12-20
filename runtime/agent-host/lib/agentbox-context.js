@@ -1,24 +1,43 @@
-// AgentBox Layer-1 上下文窗口归一化与多 Agent 容量补齐模块（上游扩展缝）。
+// AgentBox Layer-1 上下文窗口归一化与多 Agent 上下文长度调节模块（上游扩展缝）。
 //
 // 职责：
 // 1. Antigravity (acp:agy)：修正 `agy acp` 在 `usage_update.size` 中上报原始模型容量（1M/1.05M）
 //    而实际生效上限为服务端自动压缩阈值（Gemini Neon/Carbon/Helium/Hydrogen/Orchestrator = 512K，
-//    Claude Opus/Sonnet 5.5 = 256K）的问题；严格尊重 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 环境变量，
+//    Claude Opus/Sonnet 5.5 = 256K）的问题；完整支持 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 用户自定义调节，
 //    并对直连 `GEMINI_API_KEY`（BYOK）保留原始容量。
-// 2. DeepSeek Harness (acp:dsh)：在 `session.ready` / `model.changed` 时即时根据本地 pi-ai
-//    目录与用户自定义配置补发 `context.capacity`，避免首轮前或切模型后残留旧模型上限。
-// 3. 统一封装 `normalizeContextBatch` 与 `normalizeContextUsageSummary`，在 `hub.js` 仅留极薄挂载点。
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+// 2. DeepSeek Harness (acp:dsh)：
+//    - 在 `session.ready` / `model.changed` 时即时根据本地 pi-ai 目录补发 `context.capacity`；
+//    - 支持在 `~/.dsh/profiles/acp/cordis.patch.yml` 以受控标记块调节 `compaction-basic` 的自动压缩开关与触发比例。
+// 3. Pi Agent (acp:pi)：支持原子读写 `~/.pi/agent/models.json` 中各自定义模型的 `contextWindow`。
+// 4. MiniMax Code (acp:mcode)：实时 ACP `contextWindow` 切换走 `agent-backends.mjs` 原生 `session/set_config_option`，
+//    此处额外保存主机级默认偏好供 UI 展示与回显。
+// 5. Claude Code (claude) / Codex (codex)：支持 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` 与 `~/.codex/config.toml` 窗口/压缩参数调节。
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /** Antigravity OAuth 服务端默认自动压缩有效上限（实机 `agy /context` 与官方文档校验值）。 */
 export const AGY_GEMINI_EFFECTIVE_WINDOW = 512_000;
 export const AGY_CLAUDE_EFFECTIVE_WINDOW = 256_000;
 
+const CONTEXT_PREFS_FILE = 'agentbox-context-prefs.json';
+const DSH_COMPACTION_START = '# >>> agentbox-compaction-basic >>>';
+const DSH_COMPACTION_END = '# <<< agentbox-compaction-basic <<<';
+
+function userHome(overrideHome) {
+  return overrideHome || process.env.HOME || homedir();
+}
+
+function writeFileAtomicSync(filePath, content, { mode = 0o600 } = {}) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, content, { encoding: 'utf8', mode });
+  renameSync(tmp, filePath);
+}
+
 /**
  * 解析 `AGY_CLI_AUTO_COMPACT_OVERRIDE`，语义与官方 `agy` CLI 完全一致：
- * 支持纯整数（`800000`）、K/M 缩写（`800K`、`0.5M`）、百分比（`80%`）。
+ * 支持纯整数（`800000`）、K/M 缩写（`800K`、`0.5M`、`1M`）、百分比（`80%`）。
  * 若已知原始容量 `rawCapacity`，结果会钳位到 `[1, rawCapacity]`。
  */
 export function parseAutoCompactOverride(raw, rawCapacity) {
@@ -49,6 +68,63 @@ export function parseAutoCompactOverride(raw, rawCapacity) {
   if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
   if (hasCap) return Math.max(1, Math.min(Math.round(rawCapacity), parsed));
   return Math.max(1, Math.round(parsed));
+}
+
+/** 校验用户配置的 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 表达式（允许绝对值或 10%..100%）。 */
+export function validateAgyOverrideText(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'string') throw new Error('无效的上下文上限表达式');
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const pctMatch = /^(\d+(?:\.\d+)?)\s*%$/u.exec(trimmed);
+  if (pctMatch) {
+    const pct = Number(pctMatch[1]);
+    if (!Number.isFinite(pct) || pct < 10 || pct > 100) {
+      throw new Error('百分比需在 10% ~ 100% 之间');
+    }
+    return `${pct}%`;
+  }
+  const abs = parseAutoCompactOverride(trimmed, undefined);
+  if (abs === undefined || abs < 16_000 || abs > 2_000_000) {
+    throw new Error('请输入 16K ~ 2M 之间的数值（如 256K、512K、800K、1M）或百分比（如 80%）');
+  }
+  return trimmed.toUpperCase();
+}
+
+/** 读取主机级多 Agent 上下文调节偏好（`${dataRoot}/agentbox-context-prefs.json`）。 */
+export function readAgentContextPrefs(dataRoot) {
+  if (!dataRoot) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(join(dataRoot, CONTEXT_PREFS_FILE), 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 原子更新主机级多 Agent 上下文调节偏好。 */
+export function writeAgentContextPrefs(dataRoot, patch) {
+  if (!dataRoot) throw new Error('dataRoot 未配置');
+  const current = readAgentContextPrefs(dataRoot);
+  const next = { ...current };
+  for (const [k, v] of Object.entries(patch ?? {})) {
+    if (v === null || v === undefined || v === '') delete next[k];
+    else next[k] = v;
+  }
+  writeFileAtomicSync(join(dataRoot, CONTEXT_PREFS_FILE), `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+  return next;
+}
+
+/** 为指定 Agent 生成应注入到子进程环境的上下文调节环境变量。 */
+export function contextEnvOverridesFor(dataRoot, backendId) {
+  const prefs = readAgentContextPrefs(dataRoot);
+  if (backendId === 'acp:agy' && typeof prefs.agyAutoCompactOverride === 'string' && prefs.agyAutoCompactOverride.trim()) {
+    return { AGY_CLI_AUTO_COMPACT_OVERRIDE: prefs.agyAutoCompactOverride.trim() };
+  }
+  if (backendId === 'claude' && Number.isInteger(prefs.claudeAutoCompactPct) && prefs.claudeAutoCompactPct >= 20 && prefs.claudeAutoCompactPct <= 99) {
+    return { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(prefs.claudeAutoCompactPct) };
+  }
+  return {};
 }
 
 /**
@@ -110,8 +186,8 @@ const PROVIDER_ALIASES = new Map([
 
 let cachedDshCatalog = null;
 
-function defaultUserDshConfigPaths() {
-  const home = homedir();
+function defaultUserDshConfigPaths(homeDir) {
+  const home = userHome(homeDir);
   return [
     join(home, '.dsh', 'config.json'),
     join(home, '.dsh', 'models.json'),
@@ -148,7 +224,7 @@ function readCatalogFromDir(dir, byPair, byModel) {
         byPair.set(`${provider}/${id}`, Math.round(win));
         const existing = byModel.get(id);
         if (existing === undefined) byModel.set(id, Math.round(win));
-        else if (existing !== Math.round(win)) byModel.set(id, null); // 跨 provider 存在歧义时不盲猜
+        else if (existing !== Math.round(win)) byModel.set(id, null);
       }
     }
   }
@@ -190,12 +266,12 @@ function signatureOf(paths) {
   }).join('|');
 }
 
-function loadDshCatalog({ catalogDirs, userConfigPaths } = {}) {
+function loadDshCatalog({ catalogDirs, userConfigPaths, homeDir } = {}) {
   const dirs = catalogDirs ?? [
     ...(process.env.DSH_PI_AI_DATA_DIR ? [process.env.DSH_PI_AI_DATA_DIR] : []),
     ...DEFAULT_DSH_CATALOG_DIRS,
   ];
-  const userPaths = userConfigPaths ?? defaultUserDshConfigPaths();
+  const userPaths = userConfigPaths ?? defaultUserDshConfigPaths(homeDir);
   const sig = `${dirs.join(';')}##${signatureOf(userPaths)}`;
   if (cachedDshCatalog && cachedDshCatalog.sig === sig) return cachedDshCatalog;
 
@@ -267,7 +343,7 @@ function hasSubsequentCapacity(batch, afterIndex, currentModel) {
 
 /**
  * 归一化单批上下文事件：
- * - `acp:agy`：将原始 1M/1.05M 容量修正为有效自动压缩上限（512K / 256K 或覆盖值），
+ * - `acp:agy`：将原始 1M/1.05M 容量修正为有效自动压缩上限（512K / 256K 或用户覆盖值），
  *   并在 `session.ready` / `model.changed` 时即刻补发 `context.capacity`。
  * - `acp:dsh`：在 `session.ready` / `model.changed` 时根据本地目录即时补发 `context.capacity`。
  */
@@ -349,4 +425,307 @@ export function normalizeContextUsageSummary(live, summary, { env = process.env,
   const effective = resolveAgyEffectiveWindow(model, summary.max, { env, apiKeyMode: agyApiKeyMode });
   if (effective === undefined || effective === summary.max) return summary;
   return { ...summary, max: effective };
+}
+
+// ── 多 Agent 上下文长度与压缩配置读写器 ───────────────────────────────────────
+
+function piModelsPath(homeDir) {
+  return join(userHome(homeDir), '.pi', 'agent', 'models.json');
+}
+
+function dshAcpPatchPath(homeDir) {
+  return join(userHome(homeDir), '.dsh', 'profiles', 'acp', 'cordis.patch.yml');
+}
+
+function codexConfigPath(homeDir) {
+  return join(userHome(homeDir), '.codex', 'config.toml');
+}
+
+/** 读取 `~/.pi/agent/models.json` 中的全部自定义模型及其 `contextWindow`（绝不返回任何密钥）。 */
+export function readPiContextModels({ homeDir } = {}) {
+  const file = piModelsPath(homeDir);
+  if (!existsSync(file)) return [];
+  let data;
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return [];
+  }
+  const providers = data?.providers && typeof data.providers === 'object' ? data.providers : {};
+  const list = [];
+  for (const [providerId, cfg] of Object.entries(providers)) {
+    if (!cfg || typeof cfg !== 'object' || !Array.isArray(cfg.models)) continue;
+    const providerName = typeof cfg.name === 'string' && cfg.name.trim() ? cfg.name.trim() : providerId;
+    for (const m of cfg.models) {
+      if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !m.id.trim()) continue;
+      list.push({
+        provider: providerId,
+        providerName,
+        id: m.id.trim(),
+        fullId: `${providerId}/${m.id.trim()}`,
+        name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id.trim(),
+        contextWindow: Number.isFinite(Number(m.contextWindow)) && Number(m.contextWindow) > 0 ? Math.round(Number(m.contextWindow)) : null,
+        maxTokens: Number.isFinite(Number(m.maxTokens)) && Number(m.maxTokens) > 0 ? Math.round(Number(m.maxTokens)) : null,
+      });
+    }
+  }
+  return list;
+}
+
+/** 原子更新 `~/.pi/agent/models.json` 中指定模型的 `contextWindow`，保留其余字段与密钥不变。 */
+export function updatePiModelContextWindow({ provider, modelId, contextWindow, homeDir }) {
+  const win = Math.round(Number(contextWindow));
+  if (!Number.isFinite(win) || win < 8_192 || win > 10_000_000) {
+    throw new Error('Pi 模型上下文长度需在 8K ~ 10M 之间');
+  }
+  const file = piModelsPath(homeDir);
+  if (!existsSync(file)) throw new Error('未找到 ~/.pi/agent/models.json');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  const targetProvider = data?.providers?.[provider];
+  if (!targetProvider || !Array.isArray(targetProvider.models)) {
+    throw new Error(`未在 models.json 中找到渠道 ${provider}`);
+  }
+  const targetModel = targetProvider.models.find(m => m && m.id === modelId);
+  if (!targetModel) throw new Error(`未在渠道 ${provider} 中找到模型 ${modelId}`);
+  targetModel.contextWindow = win;
+  writeFileAtomicSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  return readPiContextModels({ homeDir });
+}
+
+/** 读取 `~/.dsh/profiles/acp/cordis.patch.yml` 中的受控 `compaction-basic` 块。 */
+export function readDshCompactionConfig({ homeDir } = {}) {
+  const file = dshAcpPatchPath(homeDir);
+  const defaults = { auto: true, thresholdRatio: 0.8, custom: false, path: file };
+  if (!existsSync(file)) return defaults;
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return defaults;
+  }
+  const start = text.indexOf(DSH_COMPACTION_START);
+  const end = text.indexOf(DSH_COMPACTION_END);
+  if (start === -1 || end === -1 || end <= start) return defaults;
+  const block = text.slice(start + DSH_COMPACTION_START.length, end);
+  const autoMatch = /^\s*auto:\s*(true|false)\s*$/mu.exec(block);
+  const ratioMatch = /^\s*thresholdRatio:\s*([0-9.]+)\s*$/mu.exec(block);
+  const auto = autoMatch ? autoMatch[1] === 'true' : true;
+  const ratio = ratioMatch ? Number(ratioMatch[1]) : 0.8;
+  return {
+    auto,
+    thresholdRatio: Number.isFinite(ratio) && ratio >= 0.3 && ratio <= 0.98 ? ratio : 0.8,
+    custom: true,
+    path: file,
+  };
+}
+
+/** 以受控标记块原子写入/移除 `~/.dsh/profiles/acp/cordis.patch.yml` 中的 `compaction-basic` 策略。 */
+export function writeDshCompactionConfig({ auto = true, thresholdRatio = 0.8, reset = false, homeDir } = {}) {
+  const file = dshAcpPatchPath(homeDir);
+  const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const blockRe = new RegExp(`\\n?${DSH_COMPACTION_START}[\\s\\S]*?${DSH_COMPACTION_END}\\n?`, 'u');
+  let cleaned = existing.replace(blockRe, '\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+
+  if (!reset) {
+    const ratio = Number(thresholdRatio);
+    if (!Number.isFinite(ratio) || ratio < 0.3 || ratio > 0.98) {
+      throw new Error('DSH 自动压缩触发比例需在 30% ~ 98% 之间');
+    }
+    const rounded = Math.round(ratio * 100) / 100;
+    const snippet = [
+      DSH_COMPACTION_START,
+      '- id: compaction-basic',
+      '  config:',
+      `    auto: ${Boolean(auto)}`,
+      `    thresholdRatio: ${rounded}`,
+      DSH_COMPACTION_END,
+    ].join('\n');
+    cleaned = cleaned ? `${cleaned}\n\n${snippet}` : snippet;
+  }
+
+  const finalText = cleaned ? `${cleaned}\n` : '[]\n';
+  writeFileAtomicSync(file, finalText, { mode: 0o644 });
+  return readDshCompactionConfig({ homeDir });
+}
+
+/** 读取 `~/.codex/config.toml` 顶层的 `model_context_window` 与 `model_auto_compact_token_limit`。 */
+export function readCodexContextConfig({ homeDir } = {}) {
+  const file = codexConfigPath(homeDir);
+  const out = { modelContextWindow: null, autoCompactTokenLimit: null, path: file };
+  if (!existsSync(file)) return out;
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return out;
+  }
+  const firstTable = text.search(/^\s*\[/mu);
+  const top = firstTable === -1 ? text : text.slice(0, firstTable);
+  const cwMatch = /^\s*model_context_window\s*=\s*(\d+)\s*(?:#.*)?$/mu.exec(top);
+  const acMatch = /^\s*model_auto_compact_token_limit\s*=\s*(\d+)\s*(?:#.*)?$/mu.exec(top);
+  if (cwMatch) out.modelContextWindow = Number.parseInt(cwMatch[1], 10);
+  if (acMatch) out.autoCompactTokenLimit = Number.parseInt(acMatch[1], 10);
+  return out;
+}
+
+/** 原子更新 `~/.codex/config.toml` 顶层上下文与自动压缩配置（不破坏后续 TOML 表段）。 */
+export function writeCodexContextConfig({ modelContextWindow, autoCompactTokenLimit, homeDir } = {}) {
+  const file = codexConfigPath(homeDir);
+  const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const firstTable = existing.search(/^\s*\[/mu);
+  let top = firstTable === -1 ? existing : existing.slice(0, firstTable);
+  const rest = firstTable === -1 ? '' : existing.slice(firstTable);
+
+  const setTopInt = (src, key, value) => {
+    const lineRe = new RegExp(`^\\s*${key}\\s*=.*$`, 'gmu');
+    const stripped = src.replace(lineRe, '').replace(/\n{3,}/g, '\n\n').trimEnd();
+    if (value === null || value === undefined || value === '') return stripped;
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n) || n < 16_000 || n > 10_000_000) {
+      throw new Error(`Codex ${key} 需在 16K ~ 10M 之间`);
+    }
+    return stripped ? `${stripped}\n${key} = ${n}` : `${key} = ${n}`;
+  };
+
+  if (modelContextWindow !== undefined) top = setTopInt(top, 'model_context_window', modelContextWindow);
+  if (autoCompactTokenLimit !== undefined) top = setTopInt(top, 'model_auto_compact_token_limit', autoCompactTokenLimit);
+
+  const combined = rest
+    ? `${top.trimEnd()}${top.trim() ? '\n\n' : ''}${rest.trimStart()}`
+    : (top.trim() ? `${top.trimEnd()}\n` : '');
+  writeFileAtomicSync(file, combined, { mode: 0o600 });
+  return readCodexContextConfig({ homeDir });
+}
+
+/** 查询指定 Agent 的上下文长度与压缩策略配置（用于设置页/用量弹层/模型面板统一展示）。 */
+export function getAgentContextConfig(dataRoot, backendId, { dataDir, env = process.env, homeDir } = {}) {
+  const prefs = readAgentContextPrefs(dataRoot);
+  if (backendId === 'acp:mcode') {
+    return {
+      backendId,
+      mode: 'live-acp',
+      supportsLiveSwitch: true,
+      defaultContextWindow: typeof prefs.mcodeDefaultContextWindow === 'string' ? prefs.mcodeDefaultContextWindow : null,
+      presets: [
+        { id: '400000', label: '400K' },
+        { id: '512000', label: '512K' },
+        { id: '1000000', label: '1M' },
+      ],
+    };
+  }
+  if (backendId === 'acp:pi') {
+    return {
+      backendId,
+      mode: 'pi-models',
+      supportsLiveSwitch: false,
+      models: readPiContextModels({ homeDir }),
+    };
+  }
+  if (backendId === 'acp:dsh') {
+    return {
+      backendId,
+      mode: 'dsh-compaction',
+      supportsLiveSwitch: false,
+      dsh: readDshCompactionConfig({ homeDir }),
+    };
+  }
+  if (backendId === 'acp:agy') {
+    const apiKeyMode = isAgyApiKeyMode({ dataDir, env });
+    return {
+      backendId,
+      mode: 'agy-override',
+      supportsLiveSwitch: false,
+      apiKeyMode,
+      agyAutoCompactOverride: typeof prefs.agyAutoCompactOverride === 'string' ? prefs.agyAutoCompactOverride : null,
+      defaultGeminiWindow: AGY_GEMINI_EFFECTIVE_WINDOW,
+      defaultClaudeWindow: AGY_CLAUDE_EFFECTIVE_WINDOW,
+    };
+  }
+  if (backendId === 'claude') {
+    return {
+      backendId,
+      mode: 'claude-autocompact',
+      supportsLiveSwitch: false,
+      claudeAutoCompactPct: Number.isInteger(prefs.claudeAutoCompactPct) ? prefs.claudeAutoCompactPct : null,
+    };
+  }
+  if (backendId === 'codex') {
+    return {
+      backendId,
+      mode: 'codex-toml',
+      supportsLiveSwitch: false,
+      codex: readCodexContextConfig({ homeDir }),
+    };
+  }
+  return { backendId, mode: 'unsupported', supportsLiveSwitch: false };
+}
+
+/** 更新指定 Agent 的持久化上下文长度/压缩配置并返回最新快照。 */
+export function updateAgentContextConfig(dataRoot, backendId, patch = {}, options = {}) {
+  if (backendId === 'acp:mcode') {
+    const raw = patch.defaultContextWindow;
+    const normalized = raw === null || raw === undefined || raw === ''
+      ? null
+      : (/^\d+$/.test(String(raw).trim()) ? String(raw).trim() : null);
+    writeAgentContextPrefs(dataRoot, { mcodeDefaultContextWindow: normalized });
+    return getAgentContextConfig(dataRoot, backendId, options);
+  }
+  if (backendId === 'acp:pi') {
+    if (Array.isArray(patch.models)) {
+      for (const item of patch.models) {
+        updatePiModelContextWindow({
+          provider: item.provider,
+          modelId: item.id ?? item.modelId,
+          contextWindow: item.contextWindow,
+          homeDir: options.homeDir,
+        });
+      }
+    } else if (patch.provider && (patch.modelId || patch.id)) {
+      updatePiModelContextWindow({
+        provider: patch.provider,
+        modelId: patch.modelId ?? patch.id,
+        contextWindow: patch.contextWindow,
+        homeDir: options.homeDir,
+      });
+    } else {
+      throw new Error('缺少目标模型 provider / modelId');
+    }
+    return getAgentContextConfig(dataRoot, backendId, options);
+  }
+  if (backendId === 'acp:dsh') {
+    writeDshCompactionConfig({
+      auto: patch.auto !== false,
+      thresholdRatio: patch.thresholdRatio ?? 0.8,
+      reset: patch.reset === true,
+      homeDir: options.homeDir,
+    });
+    return getAgentContextConfig(dataRoot, backendId, options);
+  }
+  if (backendId === 'acp:agy') {
+    const validated = validateAgyOverrideText(patch.agyAutoCompactOverride);
+    writeAgentContextPrefs(dataRoot, { agyAutoCompactOverride: validated });
+    return getAgentContextConfig(dataRoot, backendId, options);
+  }
+  if (backendId === 'claude') {
+    const raw = patch.claudeAutoCompactPct;
+    if (raw === null || raw === undefined || raw === '') {
+      writeAgentContextPrefs(dataRoot, { claudeAutoCompactPct: null });
+    } else {
+      const pct = Math.round(Number(raw));
+      if (!Number.isFinite(pct) || pct < 20 || pct > 99) {
+        throw new Error('Claude 自动压缩阈值需在 20% ~ 99% 之间');
+      }
+      writeAgentContextPrefs(dataRoot, { claudeAutoCompactPct: pct });
+    }
+    return getAgentContextConfig(dataRoot, backendId, options);
+  }
+  if (backendId === 'codex') {
+    writeCodexContextConfig({
+      modelContextWindow: patch.modelContextWindow,
+      autoCompactTokenLimit: patch.autoCompactTokenLimit,
+      homeDir: options.homeDir,
+    });
+    return getAgentContextConfig(dataRoot, backendId, options);
+  }
+  throw new Error(`${backendId} 暂不支持上下文长度配置`);
 }

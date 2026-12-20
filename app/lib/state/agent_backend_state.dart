@@ -430,6 +430,11 @@ class AgentChatView {
   String? get model => transcript.model ?? capabilities.model;
   String? get mode => pendingMode ?? transcript.mode ?? capabilities.mode;
   String? get effort => transcript.effort ?? capabilities.effort;
+  String? get contextWindow {
+    final max = transcript.contextMax;
+    if (max != null && capabilities.contextWindows.any((o) => o.id == '$max')) return '$max';
+    return capabilities.contextWindow;
+  }
   bool get isBypassMode => agentModeIsBypass(mode);
   bool get syntheticBypass => isBypassMode && (transcript.syntheticBypass || capabilities.syntheticBypass);
 
@@ -967,9 +972,13 @@ class AgentChatController extends Notifier<AgentChatView> {
     await Future.wait([
       () async {
         if (differs(caps.models, caps.model, defaults.model)) await setModel(defaults.model!);
-        // After the model: its thinking levels are the ones that count.
+        // After the model: its thinking levels and context window options are the ones that count.
         final now = state.capabilities;
         if (differs(now.efforts, now.effort, defaults.effort)) await setEffort(defaults.effort);
+        final afterEffort = state.capabilities;
+        if (differs(afterEffort.contextWindows, afterEffort.contextWindow, defaults.contextWindow)) {
+          await setContextWindow(defaults.contextWindow!);
+        }
       }(),
       if (needMode) setMode(defaults.mode!),
     ]);
@@ -1377,9 +1386,23 @@ class AgentChatController extends Notifier<AgentChatView> {
 
   // The transcript's value wins in the view, so a change shows at once.
   Future<void> setModel(String model) => _control((key) async {
+    final previousWindow = state.contextWindow;
+    final hadNonDefaultWindow =
+        previousWindow != null &&
+        state.capabilities.contextWindows.length > 1 &&
+        previousWindow != state.capabilities.contextWindows.first.id;
     if (!await _channel!.setModel(key, model)) return;
     _transcript.model = model;
-    state = _view(capabilities: state.capabilities.copyWith(model: model));
+    final fresh = await _channel!.capabilities(key).catchError((_) => state.capabilities.copyWith(model: model));
+    if (!ref.mounted || state.session?.key != key) return;
+    state = _view(capabilities: fresh);
+    unawaited(ref.read(agentChatDefaultsProvider(_backend).notifier).learn(fresh));
+    // 切换模型后，若用户在切之前主动选了非默认长窗口（如 MiniMax Code 1M）且新模型同样支持，则自动保持该窗口。
+    if (hadNonDefaultWindow &&
+        fresh.contextWindow != previousWindow &&
+        fresh.contextWindows.any((o) => o.id == previousWindow)) {
+      await setContextWindow(previousWindow);
+    }
   });
 
   /// Stores a permission mode to apply when this asleep conversation wakes,
@@ -1426,6 +1449,17 @@ class AgentChatController extends Notifier<AgentChatView> {
     await _channel!.setEffort(key, effort);
     _transcript.effort = effort;
     state = _view(capabilities: state.capabilities.copyWith(effort: effort));
+  });
+
+  /// 实时切换当前会话的上下文窗口档位（例如 MiniMax Code `400K` / `512K` / `1M`）。
+  Future<void> setContextWindow(String value) => _control((key) async {
+    final fresh = await _channel!.setContextWindow(key, value);
+    if (!ref.mounted || state.session?.key != key) return;
+    final parsed = int.tryParse(value);
+    if (parsed != null && parsed > 0) _transcript.contextMax = parsed;
+    final nextCaps = fresh ?? state.capabilities.copyWith(contextWindow: value);
+    state = _view(capabilities: nextCaps);
+    if (fresh != null) unawaited(ref.read(agentChatDefaultsProvider(_backend).notifier).learn(fresh));
   });
 
   Future<void> compact() => _control((key) => _channel!.compact(key));

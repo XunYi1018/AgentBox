@@ -51,6 +51,7 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../workspace/text_prompt.dart';
 import 'agent_api_keys_page.dart';
+import 'agent_context_tuning_sheet.dart';
 import 'agent_custom_page.dart';
 import 'agent_inventory_pages.dart';
 import 'agent_providers_page.dart' show agentSignsInPerService;
@@ -581,7 +582,13 @@ class _NewChatDefaults extends ConsumerWidget {
     final l10n = context.l10n;
     final defaults = ref.watch(agentChatDefaultsProvider(backendId));
     final controller = ref.read(agentChatDefaultsProvider(backendId).notifier);
-    if (defaults.learned && defaults.models.isEmpty && defaults.modes.isEmpty && defaults.efforts.isEmpty) {
+    final supportsContextTuning = const {'acp:mcode', 'acp:pi', 'acp:dsh', 'acp:agy', 'claude', 'codex'}.contains(backendId);
+    if (defaults.learned &&
+        defaults.models.isEmpty &&
+        defaults.modes.isEmpty &&
+        defaults.efforts.isEmpty &&
+        defaults.contextWindows.isEmpty &&
+        !supportsContextTuning) {
       return const SizedBox.shrink();
     }
 
@@ -664,6 +671,34 @@ class _NewChatDefaults extends ConsumerWidget {
                     labelOf: (o) => effortLabel(o.id, o.label),
                     onPicked: (effort) => unawaited(controller.pick(effort: effort)),
                   ),
+                ),
+              if (defaults.contextWindows.isNotEmpty)
+                ListPageRow(
+                  icon: AppIcons.configure,
+                  title: '新对话默认上下文长度',
+                  value: valueOf(defaults.contextWindow, defaults.contextWindows, (id, name) => name ?? id),
+                  onTap: () => pick(
+                    title: '选择默认上下文长度',
+                    options: defaults.contextWindows,
+                    current: defaults.contextWindow,
+                    labelOf: (o) => o.label,
+                    onPicked: (cw) => unawaited(controller.pick(contextWindow: cw)),
+                  ),
+                ),
+              if (supportsContextTuning)
+                ListPageRow(
+                  icon: AppIcons.compact,
+                  title: '上下文长度与压缩策略',
+                  subtitle: switch (backendId) {
+                    'acp:mcode' => '支持会话内实时切换 400K / 512K ↔ 1M 及默认档位',
+                    'acp:pi' => '按模型编辑 ~/.pi/agent/models.json 的上下文长度',
+                    'acp:dsh' => '调节自动压缩开关与触发比例（默认 80%）',
+                    'acp:agy' => '配置 AGY_CLI_AUTO_COMPACT_OVERRIDE 覆盖阈值',
+                    'claude' => '配置自动压缩触发比例（200K / 1M 由模型项切换）',
+                    'codex' => '配置 ~/.codex/config.toml 的模型上下文与压缩阈值',
+                    _ => '调节上下文长度与压缩参数',
+                  },
+                  onTap: () => unawaited(showAgentContextTuningSheet(context, backendId: backendId)),
                 ),
               if (defaults.modes.isNotEmpty)
                 ListPageRow(
