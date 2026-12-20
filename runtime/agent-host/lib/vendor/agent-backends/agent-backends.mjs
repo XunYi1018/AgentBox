@@ -12139,8 +12139,30 @@ function createAttemptTranslator(context) {
       reason = { kind: "error", message: text2 === "" ? subtype ?? "error" : text2 };
     }
     const modelUsage = rec(message.modelUsage);
-    const windows = Object.values(modelUsage ?? {}).map((value) => num(rec(value)?.contextWindow) ?? 0);
-    const contextWindow = Math.max(0, ...windows);
+    let contextWindow = 0;
+    if (modelUsage !== void 0) {
+      const entries = Object.entries(modelUsage).map(([id, value]) => [id, rec(value)]).filter(([, value]) => (num(value?.contextWindow) ?? 0) > 0);
+      const cur = typeof context.currentModel === "string" ? context.currentModel.trim() : "";
+      const exact = cur ? entries.find(([id]) => id === cur) : void 0;
+      const lower = !exact && cur ? entries.find(([id]) => id.toLowerCase() === cur.toLowerCase()) : void 0;
+      const stripped = !exact && !lower && cur ? entries.find(([id]) => id.replace(/\[[^\]]+\]$/u, "").toLowerCase() === cur.replace(/\[[^\]]+\]$/u, "").toLowerCase()) : void 0;
+      const matched = exact ?? lower ?? stripped;
+      if (matched !== void 0) {
+        contextWindow = num(matched[1]?.contextWindow) ?? 0;
+      } else if (entries.length === 1) {
+        contextWindow = num(entries[0][1]?.contextWindow) ?? 0;
+      } else if (entries.length > 1) {
+        let bestTokens = -1;
+        for (const [, value] of entries) {
+          const w = num(value?.contextWindow) ?? 0;
+          const t = (num(value?.inputTokens) ?? 0) + (num(value?.outputTokens) ?? 0) + (num(value?.cacheReadInputTokens) ?? 0) + (num(value?.cacheCreationInputTokens) ?? 0);
+          if (t > bestTokens || t === bestTokens && w > contextWindow) {
+            bestTokens = t;
+            contextWindow = w;
+          }
+        }
+      }
+    }
     if (contextWindow > 0) out.push({ type: "context.capacity", contextWindow });
     const cost = num(message.total_cost_usd);
     if (context.turnOpen) {
@@ -28253,6 +28275,13 @@ var AcpConfig = class {
     }
     if (mode !== void 0) events.push({ type: "mode.changed", modeId: this.shown(mode.current) });
     if (effort !== void 0) events.push({ type: "effort.changed", effort: effort.current });
+    const contextWindowOption = value.find((option) => record4(option) && typeof option.id === "string" && /^(?:context[_-]?window|context[_-]?length|max[_-]?context)$/iu.test(option.id));
+    if (contextWindowOption !== void 0) {
+      const parsedWindow = Number.parseInt(String(contextWindowOption.currentValue ?? ""), 10);
+      if (Number.isFinite(parsedWindow) && parsedWindow >= 4096) {
+        events.push({ type: "context.capacity", contextWindow: parsedWindow });
+      }
+    }
     return events;
   }
   async set(category, value) {

@@ -601,4 +601,31 @@ void main() {
     transcript.reset(const []);
     expect((transcript.mode, transcript.syntheticBypass), (null, false));
   });
+
+  test('switching to a different model clears stale contextMax until new capacity arrives', () {
+    final transcript = AgentTranscript()
+      ..reset([
+        {'type': 'session.ready', 'model': 'gemini-4-neon-high'},
+        {'type': 'context.usage', 'used': 12000, 'max': 512000},
+      ]);
+    expect((transcript.model, transcript.contextUsed, transcript.contextMax), ('gemini-4-neon-high', 12000, 512000));
+
+    // Repeating the same model keeps existing contextMax intact.
+    transcript.apply([
+      {'type': 'model.changed', 'model': 'gemini-4-neon-high'},
+    ]);
+    expect(transcript.contextMax, 512000);
+
+    // Switching to another model drops stale capacity immediately.
+    transcript.apply([
+      {'type': 'model.changed', 'model': 'claude-opus-5-5-high'},
+    ]);
+    expect((transcript.model, transcript.contextMax), ('claude-opus-5-5-high', null));
+
+    // A paired context.capacity sets the new window right away.
+    transcript.apply([
+      {'type': 'context.capacity', 'contextWindow': 256000},
+    ]);
+    expect((transcript.model, transcript.contextMax), ('claude-opus-5-5-high', 256000));
+  });
 }

@@ -58,6 +58,7 @@ import { SessionSettings } from './session-settings.js';
 import { FileUploads } from './file-upload.js';
 import { readInstructionFile, writeInstructionFile } from './instruction-files.js';
 import { newId } from '../hive/feed.js';
+import { isAgyApiKeyMode, normalizeContextBatch, normalizeContextUsageSummary } from '../agentbox-context.js';
 import { Node } from '../hive/node.js';
 
 export { AgentError };
@@ -1217,8 +1218,11 @@ export class AgentHub {
     const preview = await backend.catalog.preview(sessionId, { cwd, limit });
     // null survives JSON; a session the backend cannot read is not an empty one.
     if (preview === undefined) return null;
+    const env = this.#cliEnv.cachedEnv();
+    const agyApiKeyMode = backendId === 'acp:agy' ? isAgyApiKeyMode({ dataDir: this.#dataDir('acp:agy'), env }) : false;
+    const normalized = normalizeContextBatch({ backendId, model: null }, preview.events, { env, agyApiKeyMode });
     return {
-      events: preview.events.map(event => (IMAGE_EVENTS.has(event.type) && event.images?.length ? { ...event, images: event.images.map(imageOf) } : event)),
+      events: normalized.map(event => (IMAGE_EVENTS.has(event.type) && event.images?.length ? { ...event, images: event.images.map(imageOf) } : event)),
       hasEarlier: preview.hasEarlier,
     };
   }
@@ -1377,6 +1381,7 @@ export class AgentHub {
       desiredMode: undefined, autoApprove: false, syntheticBypass: false, autoApprovedIds: new Set(), pendingPermissions: new Map(), modeEvents: 0,
       instanceId: randomUUID(), turnToken: 0, activeTurn: null, openTurns: new Map(), cancellation: undefined,
       tellsContext: false, contextReads: 0,
+      agyApiKeyMode: backendId === 'acp:agy' ? isAgyApiKeyMode({ dataDir: this.#dataDir('acp:agy'), env: envSnapshot?.env ?? this.#cliEnv.cachedEnv() }) : false,
     };
     // Events that arrive while the history loads wait for it; their seq
     // orders and deduplicates them against the seed.
@@ -1823,7 +1828,9 @@ export class AgentHub {
 
   /** `full` adds what the summary leaves out (Claude: prompt sections, files, skills, tools). */
   async contextUsage(key, detail = 'summary') {
-    return this.#capability(key, 'context', 'does not report context usage').usage(detail);
+    const live = this.#require(key);
+    const summary = await this.#capability(key, 'context', 'does not report context usage').usage(detail);
+    return normalizeContextUsageSummary(live, summary, { env: this.#cliEnv.cachedEnv(), agyApiKeyMode: live.agyApiKeyMode });
   }
 
   /** `set` (with an objective and optional token budget), `pause`, `resume` or `clear`; the goal comes back as goal events. */
@@ -2145,7 +2152,7 @@ export class AgentHub {
    * A backend that sends `context.usage` itself is left alone.
    */
   #withContext(live, batch) {
-    return batch.flatMap(event => {
+    const expanded = batch.flatMap(event => {
       if (event.type === 'context.usage') live.tellsContext = true;
       if (live.tellsContext || event.type !== 'assistant.message' || event.parentCallId !== undefined || !event.usage) return [event];
       const { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } = event.usage;
@@ -2154,6 +2161,7 @@ export class AgentHub {
       live.contextReads += 1; // a read asked before this response is older than it
       return [event, { type: 'context.usage', used }];
     });
+    return normalizeContextBatch(live, expanded, { env: this.#cliEnv.cachedEnv(), agyApiKeyMode: live.agyApiKeyMode });
   }
 
   /** Ask the backend for its own count and window size, for clients that only listen. */
@@ -2163,7 +2171,8 @@ export class AgentHub {
     const read = ++live.contextReads;
     Promise.resolve().then(() => context.usage('summary')).then(({ used, max }) => {
       if (live.tellsContext || !(max > 0)) return;
-      this.#publish(live, [read === live.contextReads ? { type: 'context.usage', used, max } : { type: 'context.capacity', contextWindow: max }]);
+      const event = read === live.contextReads ? { type: 'context.usage', used, max } : { type: 'context.capacity', contextWindow: max };
+      this.#publish(live, normalizeContextBatch(live, [event], { env: this.#cliEnv.cachedEnv(), agyApiKeyMode: live.agyApiKeyMode }));
     }).catch(error => this.#logger?.debug?.(`agents: context usage failed (${error?.message ?? error})`));
   }
 

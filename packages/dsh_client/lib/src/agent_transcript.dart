@@ -423,7 +423,13 @@ class AgentTranscript {
       case 'session.status':
         status = asString(event['status']) ?? status;
       case 'model.changed':
-        model = asString(event['model']) ?? model;
+        final next = asString(event['model']);
+        if (next != null && next.isNotEmpty) {
+          if (model != null && model!.isNotEmpty && next != model) {
+            contextMax = null;
+          }
+          model = next;
+        }
       case 'effort.changed':
         effort = asString(event['effort']);
       case 'mode.changed':

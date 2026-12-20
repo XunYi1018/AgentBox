@@ -88,7 +88,11 @@ List<String> _tail(List<AgentEvent> events, {required int maxEvents, required in
   final standing = <Object?, AgentEvent>{};
   for (var i = 0; i < from; i++) {
     final type = events[i]['type'];
-    if (_standing.contains(type)) standing[type] = events[i];
+    if (_standing.contains(type)) {
+      // 保留最后一次出现的相对顺序，避免 model.changed 晚于 context.capacity 重放。
+      standing.remove(type);
+      standing[type] = events[i];
+    }
   }
   return [
     // session.ready first: it sets what the others then change.
@@ -100,7 +104,50 @@ List<String> _tail(List<AgentEvent> events, {required int maxEvents, required in
   ];
 }
 
+/// 将 v2.2.3 之前落盘的旧 `acp:agy` 缓存中未经归一化的原始 1M/1.05M 容量修正为
+/// Antigravity 实际生效的自动压缩上限，避免休眠会话未唤醒时仍闪现旧上限。
+List<AgentEvent> _migrateLegacyAgyCacheEvents(List<AgentEvent> events) {
+  String model = '';
+  int? clampAgy(int raw) {
+    if (raw < 1000000) return null;
+    final lower = model.trim().toLowerCase();
+    if (lower.startsWith('claude-') || lower.startsWith('claude_') || lower.startsWith('claude/')) {
+      return 256000;
+    }
+    if (lower.startsWith('gemini-') || lower.startsWith('gemini_') || lower.startsWith('gemini/') || lower.contains('orchestrator')) {
+      return 512000;
+    }
+    return null;
+  }
+
+  return [
+    for (final event in events)
+      () {
+        final type = event['type'];
+        if (type == 'session.ready' || type == 'model.changed') {
+          final next = event['model'];
+          if (next is String && next.trim().isNotEmpty) model = next.trim();
+          if (type == 'session.ready' && event['contextWindow'] is int) {
+            final capped = clampAgy(event['contextWindow']! as int);
+            if (capped != null) return {...event, 'contextWindow': capped};
+          }
+          return event;
+        }
+        if (type == 'context.capacity' && event['contextWindow'] is int) {
+          final capped = clampAgy(event['contextWindow']! as int);
+          if (capped != null) return {...event, 'contextWindow': capped};
+        }
+        if (type == 'context.usage' && event['max'] is int) {
+          final capped = clampAgy(event['max']! as int);
+          if (capped != null) return {...event, 'max': capped};
+        }
+        return event;
+      }(),
+  ];
+}
+
 class AgentTranscriptCache {
+  static const _cacheFormatVersion = 2;
   AgentTranscriptCache({Future<Directory> Function()? root}) : _root = root ?? getApplicationCacheDirectory;
 
   /// Conversations held in memory, and the events they may hold together.
@@ -147,8 +194,13 @@ class AgentTranscriptCache {
       if (!file.existsSync()) return null;
       final lines = const LineSplitter().convert(await file.readAsString());
       // The first line names the conversation: a hash is not an identity.
-      if (lines.isEmpty || (jsonDecode(lines.first) as Map)['id'] != id) return null;
-      final events = <AgentEvent>[for (final line in lines.skip(1)) (jsonDecode(line) as Map).cast<String, Object?>()];
+      if (lines.isEmpty) return null;
+      final header = jsonDecode(lines.first) as Map;
+      if (header['id'] != id) return null;
+      var events = <AgentEvent>[for (final line in lines.skip(1)) (jsonDecode(line) as Map).cast<String, Object?>()];
+      if (header['v'] != _cacheFormatVersion && key.startsWith('acp:agy/')) {
+        events = _migrateLegacyAgyCacheEvents(events);
+      }
       // Written meanwhile: that is newer.
       return _memory[id] ?? _hold(id, events);
     } catch (_) {
@@ -196,7 +248,7 @@ class AgentTranscriptCache {
           final lines = _tail(events, maxEvents: fileEvents, maxBytes: fileBytes);
           final file = File('${dir.path}/${_file(id)}');
           final part = File('${file.path}.part');
-          await part.writeAsString('${jsonEncode({'id': id})}\n${lines.join('\n')}\n', flush: true);
+          await part.writeAsString('${jsonEncode({'id': id, 'v': _cacheFormatVersion})}\n${lines.join('\n')}\n', flush: true);
           await part.rename(file.path);
         }
         await _prune(dir);

@@ -51,6 +51,21 @@ String formatTokens(int n) {
   return '$sign${trimZeros((value / 1000000).toStringAsFixed(2))}M';
 }
 
+/// 上下文窗口容量格式化：优先识别精确十进制与二进制整档（如 `1048576` → `1M`、
+/// `524288` → `512K`、`262144` → `256K`、`204800` → `200K`、`131072` → `128K`），
+/// 其余回退 [formatTokens]，避免二进制容量被误显示为 `1.05M` / `524K` / `205K`。
+String formatContextWindow(int n) {
+  final sign = n < 0 ? '-' : '';
+  final value = n.abs();
+  if (value >= 1000000 && value % 1000000 == 0) return '$sign${value ~/ 1000000}M';
+  if (value >= 1048576 && value % 1048576 == 0) return '$sign${value ~/ 1048576}M';
+  if (value < 1000000) {
+    if (value >= 1000 && value % 1000 == 0) return '$sign${value ~/ 1000}K';
+    if (value >= 1024 && value % 1024 == 0) return '$sign${value ~/ 1024}K';
+  }
+  return formatTokens(n);
+}
+
 /// `12%`;大于 0 但不到 1% 时写 `<1%`。
 String formatPercent(double fraction) {
   if (fraction > 0 && fraction < 0.01) return '<1%';
@@ -385,7 +400,7 @@ class _ContextSection extends StatelessWidget {
                     const Spacer(),
                     Text(
                       '${formatTokens(tokens ?? 0)} / '
-                      '${formatTokens(window)}',
+                      '${formatContextWindow(window)}',
                       style: AppType.tabular(theme.textTheme.bodySmall!.copyWith(color: colors.onSurfaceVariant)),
                     ),
                   ],

@@ -468,7 +468,7 @@ class PanelContextRow extends StatelessWidget {
                             color: fraction >= 0.6 ? contextTone(context, fraction) : colors.onSurface,
                           ),
                         ),
-                        TextSpan(text: '  ${formatTokens(used ?? 0)} / ${formatTokens(window)}'),
+                        TextSpan(text: '  ${formatTokens(used ?? 0)} / ${formatContextWindow(window)}'),
                       ],
                     ),
                     style: AppType.tabular(small.copyWith(color: colors.onSurfaceVariant)),

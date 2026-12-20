@@ -38,7 +38,7 @@ import '../../providers/provider_widgets.dart' show FormSmallButton;
 import '../../settings/settings_widgets.dart' show InfoRow, SettingsTile;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
-import '../usage_sheet.dart' show UsageBar, UsageFigure, contextTone, formatPercent, formatTokens;
+import '../usage_sheet.dart' show UsageBar, UsageFigure, contextTone, formatContextWindow, formatPercent, formatTokens;
 
 /// A rate-limit window's name: 「5 小时」「7 天 · Opus」; unknown ones as sent.
 String agentRateWindowLabel(L10n l10n, String name) => switch (name) {
@@ -260,7 +260,7 @@ class _ContextCard extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                '${formatTokens(used)} / ${formatTokens(max)}',
+                '${formatTokens(used)} / ${formatContextWindow(max)}',
                 style: AppType.tabular(small.copyWith(color: scheme.onSurfaceVariant)),
               ),
             ],
