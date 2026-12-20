@@ -208,21 +208,39 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
                   ],
                 ),
               ),
-            SettingsTile(
-              icon: AppIcons.configure,
-              tinted: false,
-              title: '调节上下文长度与压缩策略',
-              subtitle: view.capabilities.contextWindows.isNotEmpty
-                  ? '设置新对话默认窗口（如 1M 长上下文）'
-                  : '自定义当前 Agent 上下文窗口或自动压缩阈值',
-              onTap: () => unawaited(
-                showAgentContextTuningSheet(
-                  context,
-                  backendId: view.backendId,
-                  currentModel: view.model,
+            if (view.started && view.capabilities.modalities != null)
+              InfoRow(
+                label: '原生多模态输入',
+                value: [
+                  '文本',
+                  if (view.capabilities.images) '图片',
+                  if (view.capabilities.supportsAudio) '音频',
+                  if (view.capabilities.supportsEmbeddedContext) 'PDF/视频',
+                ].join(' · '),
+              ),
+            if (view.backendId == 'acp:agy')
+              const InfoRow(
+                label: '服务端上下文上限',
+                value: 'Gemini 512K · Claude 256K',
+              )
+            else
+              SettingsTile(
+                icon: AppIcons.configure,
+                tinted: false,
+                title: '调节上下文长度与压缩策略',
+                subtitle: switch (view.backendId) {
+                  'acp:mcode' => '设置新对话默认窗口（如 1M 长上下文）',
+                  'acp:dsh' => '管理 DSH 内置/自定义模型窗口与自动压缩',
+                  _ => '自定义当前 Agent 上下文窗口或自动压缩阈值',
+                },
+                onTap: () => unawaited(
+                  showAgentContextTuningSheet(
+                    context,
+                    backendId: view.backendId,
+                    currentModel: view.model,
+                  ),
                 ),
               ),
-            ),
             if (view.capabilities.compact)
               SettingsTile(
                 icon: AppIcons.compact,

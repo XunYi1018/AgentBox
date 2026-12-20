@@ -42,8 +42,28 @@ void main() {
             'restarted': 1,
             'config': {
               'backendId': postedBody?['backend'],
-              'mode': 'agy-override',
-              'agyAutoCompactOverride': postedBody?['agyAutoCompactOverride'],
+              'mode': 'dsh-models',
+              'models': [
+                {
+                  'provider': 'deepseek-official',
+                  'providerName': 'DeepSeek 官方',
+                  'id': 'deepseek-flash',
+                  'fullId': 'deepseek-official/deepseek-flash',
+                  'name': 'DeepSeek-V4.1-Flash',
+                  'contextWindow': 512000,
+                  'input': ['text', 'image'],
+                  'source': 'builtin',
+                },
+              ],
+              'dsh': {
+                'auto': true,
+                'thresholdRatio': 0.72,
+                'custom': true,
+                'defaultProvider': 'deepseek-official',
+                'defaultModel': 'deepseek-flash',
+                'brokenDefault': false,
+                'piImportableCount': 5,
+              },
             },
           }));
       } else if (req.uri.path == '/dsh-go/v1/ecosystem/cli/status' && req.method == 'GET') {
@@ -79,14 +99,32 @@ void main() {
     expect(cfg.defaultContextWindow, '1000000');
 
     final updated = await client.updateAgentContextConfig(
-      'acp:agy',
-      {'agyAutoCompactOverride': '800K'},
+      'acp:dsh',
+      {'provider': 'deepseek-official', 'modelId': 'deepseek-flash', 'contextWindow': 512000},
       restartSessions: true,
     );
     expect(updated.restarted, 1);
-    expect(updated.config.agyAutoCompactOverride, '800K');
-    expect(postedBody?['backend'], 'acp:agy');
+    expect(updated.config.mode, 'dsh-models');
+    expect(updated.config.piModels.length, 1);
+    expect(updated.config.piModels.first.input, ['text', 'image']);
+    expect(updated.config.dsh?.piImportableCount, 5);
+    expect(postedBody?['backend'], 'acp:dsh');
     expect(postedBody?['restartSessions'], isTrue);
+
+    final caps = AgentSessionCapabilities.fromJson({
+      'images': {
+        'mediaTypes': ['image/png'],
+        'maxImageBytes': 5242880,
+        'maxMessageImageBytes': 10485760,
+        'maxImagesPerMessage': 8,
+        'maxImageDimension': 8000,
+        'maxImagePixels': 64000000,
+      },
+      'modalities': {'image': true, 'audio': true, 'embeddedContext': true},
+    });
+    expect(caps.images, isTrue);
+    expect(caps.supportsAudio, isTrue);
+    expect(caps.supportsEmbeddedContext, isTrue);
 
     await client.cliCenterStatus(checkLatest: true);
     expect(seenPath, '/dsh-go/v1/ecosystem/cli/status');

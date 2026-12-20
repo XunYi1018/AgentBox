@@ -685,15 +685,22 @@ class _NewChatDefaults extends ConsumerWidget {
                     onPicked: (cw) => unawaited(controller.pick(contextWindow: cw)),
                   ),
                 ),
-              if (supportsContextTuning)
+              if (backendId == 'acp:agy')
+                const ListPageRow(
+                  icon: AppIcons.compact,
+                  title: '上下文上限',
+                  subtitle: 'Antigravity OAuth 服务端固定上限（直连 API Key 自动按模型原始容量）',
+                  value: '512K / 256K',
+                  chevron: false,
+                )
+              else if (supportsContextTuning)
                 ListPageRow(
                   icon: AppIcons.compact,
                   title: '上下文长度与压缩策略',
                   subtitle: switch (backendId) {
                     'acp:mcode' => '支持会话内实时切换 400K / 512K ↔ 1M 及默认档位',
                     'acp:pi' => '按模型编辑 ~/.pi/agent/models.json 的上下文长度',
-                    'acp:dsh' => '调节自动压缩开关与触发比例（默认 80%）',
-                    'acp:agy' => '配置 AGY_CLI_AUTO_COMPACT_OVERRIDE 覆盖阈值',
+                    'acp:dsh' => '管理 DSH 内置/自定义模型窗口与自动压缩策略',
                     'claude' => '配置自动压缩触发比例（200K / 1M 由模型项切换）',
                     'codex' => '配置 ~/.codex/config.toml 的模型上下文与压缩阈值',
                     _ => '调节上下文长度与压缩参数',

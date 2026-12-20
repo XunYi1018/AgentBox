@@ -23,7 +23,7 @@ export const AGENTS_ROOT = '/dsh-go/v1/agent-backends';
 export const AGENTS_CHANNEL_PATH = `${AGENTS_ROOT}/channel`;
 const SESSIONS_PATH = `${AGENTS_ROOT}/sessions`;
 const IMAGE_PATH = `${AGENTS_ROOT}/image`;
-const MAX_MESSAGE = 4 * 1024 * 1024;
+const MAX_MESSAGE = 16 * 1024 * 1024;
 const STATUS = new Map([['bad-request', 400], ['unknown-backend', 404], ['not-live', 404], ['not-found', 404], ['too-large', 413]]);
 
 const SNAPSHOT = Symbol('snapshot');

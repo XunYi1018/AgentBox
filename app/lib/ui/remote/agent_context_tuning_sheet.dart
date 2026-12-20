@@ -1,10 +1,11 @@
 // AgentBox Layer-1：多 Agent 上下文长度与自动压缩策略统一调节弹层。
 //
-// 依据各 Agent 真实原生机制分别提供对应调节入口（零伪开关）：
-// - MiniMax Code (acp:mcode)：实时 ACP 会话档位切换（400K / 512K ↔ 1M，免重启即时生效）+ 新对话默认档位。
+// 严格遵循「零伪开关」原则，每一项调节都对应底层真实运行期生效机制：
+// - MiniMax Code (acp:mcode)：实时 ACP 会话档位切换（400K / 512K ↔ 1M，免重启即时生效）+ 主机级新对话默认档位。
 // - Pi Agent (acp:pi)：按模型编辑 ~/.pi/agent/models.json 的 contextWindow（128K ~ 2M / 自定义）。
-// - DeepSeek Harness (acp:dsh)：调节 compaction-basic 自动压缩开关与触发比例（50% ~ 95%）。
-// - Antigravity (acp:agy)：配置 AGY_CLI_AUTO_COMPACT_OVERRIDE（默认 512K/256K 或自定义上限）。
+// - DeepSeek Harness (acp:dsh)：展示并管理全部内置 + 自定义 llm-pi-ai 模型上下文长度，支持一键从 Pi 导入自定义模型，
+//   修复上游 deepseek-v4-flash 失效默认模型以恢复视觉输入，并调节 compaction-basic 自动压缩策略。
+// - Antigravity (acp:agy)：OAuth 服务端固定上限（Gemini 512K / Claude 256K，不可调大），仅展示只读事实说明。
 // - Claude Code (claude)：配置 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE 自动压缩触发比例。
 // - Codex (codex)：配置 ~/.codex/config.toml 的 model_context_window 与自动压缩阈值。
 import 'dart:async';
@@ -54,9 +55,6 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
   bool _dshAuto = true;
   double _dshRatio = 0.8;
 
-  // Antigravity local draft
-  String? _agyOverride;
-
   // Claude local draft
   int? _claudePct;
 
@@ -92,7 +90,6 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
         _config = cfg;
         _dshAuto = cfg.dsh?.auto ?? true;
         _dshRatio = cfg.dsh?.thresholdRatio ?? 0.8;
-        _agyOverride = cfg.agyAutoCompactOverride;
         _claudePct = cfg.claudeAutoCompactPct;
         _codexWindow = cfg.codex?.modelContextWindow;
         _codexCompact = cfg.codex?.autoCompactTokenLimit;
@@ -127,7 +124,6 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
         _config = result.config;
         _dshAuto = result.config.dsh?.auto ?? _dshAuto;
         _dshRatio = result.config.dsh?.thresholdRatio ?? _dshRatio;
-        _agyOverride = result.config.agyAutoCompactOverride;
         _claudePct = result.config.claudeAutoCompactPct;
         _codexWindow = result.config.codex?.modelContextWindow;
         _codexCompact = result.config.codex?.autoCompactTokenLimit;
@@ -135,7 +131,7 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
       });
       final extra = restart
           ? (result.restarted > 0 ? '（已重置 ${result.restarted} 个活跃会话，下次发消息即按新配置启动）' : '（下次启动会话生效）')
-          : '（新开或重启会话生效）';
+          : '（重启或新开会话生效）';
       _toast('${okText ?? '已保存上下文配置'}$extra');
     } catch (e) {
       if (!mounted) return;
@@ -163,10 +159,15 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
   Future<void> _pickMcodeDefault(String? value) async {
     Feel.tick();
     await ref.read(agentChatDefaultsProvider(widget.backendId).notifier).pick(contextWindow: value);
-    await _save({'defaultContextWindow': value}, okText: value == null ? '新对话已恢复跟随模型默认窗口' : '新对话默认窗口已设为 ${formatContextWindow(int.tryParse(value) ?? 0)}');
+    await _save(
+      {'defaultContextWindow': value},
+      okText: value == null
+          ? '新对话已恢复跟随模型默认窗口'
+          : '新对话默认窗口已设为 ${formatContextWindow(int.tryParse(value) ?? 0)}',
+    );
   }
 
-  Future<void> _editPiModelCustom(PiContextModelItem item) async {
+  Future<void> _editModelCustom(PiContextModelItem item, {bool restart = false}) async {
     final text = await showTextPrompt(
       context,
       title: '自定义上下文长度 · ${item.name}',
@@ -182,21 +183,9 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
     }
     await _save(
       {'provider': item.provider, 'modelId': item.id, 'contextWindow': parsed},
+      restart: restart,
       okText: '${item.name} 上下文已设为 ${formatContextWindow(parsed)}',
     );
-  }
-
-  Future<void> _editAgyCustom() async {
-    final text = await showTextPrompt(
-      context,
-      title: '自定义 Antigravity 上下文阈值',
-      initial: _agyOverride ?? '512K',
-      hint: '支持 256K / 512K / 768K / 1M / 80% / 精确数字',
-      maxLength: 32,
-    );
-    if (text == null || !mounted) return;
-    final trimmed = text.trim();
-    setState(() => _agyOverride = trimmed.isEmpty ? null : trimmed.toUpperCase());
   }
 
   Future<void> _editCodexCustom({required bool isCompact}) async {
@@ -246,6 +235,20 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
     };
   }
 
+  static String _modalityBadge(List<String> input) {
+    final hasImage = input.contains('image');
+    final hasAudio = input.contains('audio');
+    final parts = <String>['文本', if (hasImage) '图片', if (hasAudio) '音频'];
+    return parts.join(' · ');
+  }
+
+  static bool _matchesModel(PiContextModelItem item, String? activeModel) {
+    if (activeModel == null || activeModel.isEmpty) return false;
+    return activeModel == item.fullId ||
+        activeModel == item.id ||
+        activeModel == '["${item.provider}","${item.id}"]';
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -284,8 +287,8 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
               switch (cfg.mode) {
                 'live-acp' => _buildMcode(context, cfg, isCurrentChat ? chatView : null),
                 'pi-models' => _buildPi(context, cfg, activeModel),
-                'dsh-compaction' => _buildDsh(context, cfg),
-                'agy-override' => _buildAgy(context, cfg),
+                'dsh-models' || 'dsh-compaction' => _buildDsh(context, cfg, activeModel),
+                'fixed-server' || 'agy-override' => _buildAgyReadOnly(context, cfg),
                 'claude-autocompact' => _buildClaude(context, cfg),
                 'codex-toml' => _buildCodex(context, cfg),
                 _ => Padding(
@@ -327,7 +330,7 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
             ),
             const SizedBox(height: 6),
             Text(
-              'MiniMax Code 原生支持会话内免重启切换上下文档位（M4 / DeepSeek-Flash 为 400K ↔ 1M，M3.1-Flash / M3 为 512K ↔ 1M）；选择 1M 会消耗更多额度。',
+              'MiniMax Code 原生通过 ACP session/set_config_option 实时修改运行期上下文上限（M4 / DeepSeek-Flash 支持 400K ↔ 1M，M3.1-Flash / M3 支持 512K ↔ 1M）；1M 会消耗更多额度。',
               style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
             ),
             const SizedBox(height: 18),
@@ -338,7 +341,7 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
             ),
             const SizedBox(height: 16),
           ],
-          Text('新对话默认偏好', style: theme.textTheme.labelMedium?.copyWith(color: dsh.textTertiary)),
+          Text('新对话默认偏好（主机级自动应用）', style: theme.textTheme.labelMedium?.copyWith(color: dsh.textTertiary)),
           const SizedBox(height: 8),
           SegmentedPill<String?>(
             height: 40,
@@ -351,8 +354,99 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
           ),
           const SizedBox(height: 6),
           Text(
-            '若新对话设为 1M，新建会话及切换支持 1M 的模型时都会自动启用 1M 长上下文。',
+            '保存后新建 MiniMax Code 会话时将由宿主自动套用该档位（仅在所选模型支持该档位时生效）。',
             style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildModelCard(
+    BuildContext context,
+    PiContextModelItem item, {
+    required bool isActive,
+    required List<int> presets,
+    required bool restartOnPick,
+    String? sourceTag,
+  }) {
+    final theme = Theme.of(context);
+    final dsh = DshColors.of(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isActive
+              ? theme.colorScheme.primary.withValues(alpha: 0.55)
+              : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  item.name,
+                  style: theme.textTheme.titleSmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                item.contextWindow != null ? formatContextWindow(item.contextWindow!) : '未设置',
+                style: AppType.tabular(
+                  theme.textTheme.labelMedium!.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            [
+              item.fullId,
+              ?sourceTag,
+              _modalityBadge(item.input),
+            ].join(' · '),
+            style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final p in presets)
+                ChoiceChip(
+                  label: Text(formatContextWindow(p)),
+                  selected: item.contextWindow == p,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: _saving
+                      ? null
+                      : (_) => unawaited(
+                          _save(
+                            {'provider': item.provider, 'modelId': item.id, 'contextWindow': p},
+                            restart: restartOnPick,
+                            okText: '${item.name} 上下文已设为 ${formatContextWindow(p)}',
+                          ),
+                        ),
+                ),
+              ActionChip(
+                avatar: const Icon(AppIcons.configure, size: 15),
+                label: const Text('自定义'),
+                visualDensity: VisualDensity.compact,
+                onPressed: _saving ? null : () => unawaited(_editModelCustom(item, restart: restartOnPick)),
+              ),
+            ],
           ),
         ],
       ),
@@ -365,11 +459,7 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
     final dsh = DshColors.of(context);
     final models = [...cfg.piModels];
     if (activeModel != null && activeModel.isNotEmpty) {
-      models.sort((a, b) {
-        final am = a.fullId == activeModel || a.id == activeModel ? 0 : 1;
-        final bm = b.fullId == activeModel || b.id == activeModel ? 0 : 1;
-        return am.compareTo(bm);
-      });
+      models.sort((a, b) => (_matchesModel(a, activeModel) ? 0 : 1).compareTo(_matchesModel(b, activeModel) ? 0 : 1));
     }
     const presets = [128000, 200000, 256000, 400000, 512000, 1000000];
 
@@ -379,124 +469,37 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            '编辑 ~/.pi/agent/models.json 中各自定义模型的 contextWindow（不会改动任何 API Key）。修改后点击底部「重启 Pi 会话生效」即可刷新当前上下文上限。',
+            '直接写入 ~/.pi/agent/models.json 中对应模型的 contextWindow（不改动 API Key）。修改后自动或手动重启 Pi 会话即按新上下文上限运行。',
             style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
           ),
           const SizedBox(height: 12),
           if (models.isEmpty)
             Text('~/.pi/agent/models.json 中暂无自定义模型条目。', style: theme.textTheme.bodyMedium?.copyWith(color: dsh.textTertiary))
           else
-            for (final item in models) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: (activeModel == item.fullId || activeModel == item.id)
-                        ? theme.colorScheme.primary.withValues(alpha: 0.55)
-                        : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            item.name,
-                            style: theme.textTheme.titleSmall,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          item.contextWindow != null ? formatContextWindow(item.contextWindow!) : '未设置',
-                          style: AppType.tabular(
-                            theme.textTheme.labelMedium!.copyWith(
-                              color: theme.colorScheme.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      item.fullId,
-                      style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final p in presets)
-                          ChoiceChip(
-                            label: Text(formatContextWindow(p)),
-                            selected: item.contextWindow == p,
-                            visualDensity: VisualDensity.compact,
-                            onSelected: _saving
-                                ? null
-                                : (_) => unawaited(
-                                    _save(
-                                      {'provider': item.provider, 'modelId': item.id, 'contextWindow': p},
-                                      okText: '${item.name} 上下文已设为 ${formatContextWindow(p)}',
-                                    ),
-                                  ),
-                          ),
-                        ActionChip(
-                          avatar: const Icon(AppIcons.configure, size: 15),
-                          label: const Text('自定义'),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _saving ? null : () => unawaited(_editPiModelCustom(item)),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+            for (final item in models)
+              _buildModelCard(
+                context,
+                item,
+                isActive: _matchesModel(item, activeModel),
+                presets: presets,
+                restartOnPick: true,
+                sourceTag: item.source == 'override' ? '内置覆盖' : item.providerName,
               ),
-            ],
-          if (models.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            FilledButton.tonalIcon(
-              onPressed: _saving
-                  ? null
-                  : () async {
-                      final conn = ref.read(agentBackendsConnectionProvider);
-                      if (conn == null) return;
-                      setState(() => _saving = true);
-                      try {
-                        final ch = conn.client.openAgentChannel();
-                        try {
-                          await ch.closeAll(backend: 'acp:pi');
-                        } finally {
-                          unawaited(ch.dispose());
-                        }
-                        if (mounted) _toast('已重启 Pi 会话，下次对话将按最新上下文长度启动');
-                      } catch (e) {
-                        if (mounted) _toast('重启失败：$e');
-                      } finally {
-                        if (mounted) setState(() => _saving = false);
-                      }
-                    },
-              icon: const Icon(AppIcons.refresh, size: 18),
-              label: const Text('重启当前 Pi 会话使其立即生效'),
-            ),
-          ],
         ],
       ),
     );
   }
 
-  Widget _buildDsh(BuildContext context, AgentContextConfig cfg) {
+  Widget _buildDsh(BuildContext context, AgentContextConfig cfg, String? activeModel) {
     const inset = SheetTitleBar.inset;
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
+    final dshCfg = cfg.dsh;
+    final models = [...cfg.piModels];
+    if (activeModel != null && activeModel.isNotEmpty) {
+      models.sort((a, b) => (_matchesModel(a, activeModel) ? 0 : 1).compareTo(_matchesModel(b, activeModel) ? 0 : 1));
+    }
+    const modelPresets = [128000, 256000, 512000, 1048576];
     const ratios = [0.5, 0.65, 0.8, 0.9, 0.95];
 
     return Padding(
@@ -504,21 +507,84 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (dshCfg?.brokenDefault == true) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: dsh.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: dsh.warning.withValues(alpha: 0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '检测到 DSH 上游默认模型仍指向旧 ID（deepseek-v4-flash），会导致模型列表不全且视觉输入被关闭。',
+                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.tonal(
+                    onPressed: _saving
+                        ? null
+                        : () => unawaited(
+                            _save(
+                              {'action': 'fix-default-model', 'provider': 'deepseek-official', 'model': 'deepseek-flash'},
+                              restart: true,
+                              okText: '已修复 DSH 默认模型为 DeepSeek-V4.1-Flash 并启用视觉输入',
+                            ),
+                          ),
+                    child: const Text('一键修复默认模型并启用视觉输入'),
+                  ),
+                ],
+              ),
+            ),
+          ],
           Text(
-            'DeepSeek V4.1 Flash / V4 Pro 原生提供 1M 上下文窗口。此处通过 ~/.dsh/profiles/acp/cordis.patch.yml 的 compaction-basic 调节自动压缩策略。',
-            style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+            'DSH 已配置模型（直接写入 ~/.dsh/profiles/acp/cordis.patch.yml 并在重启会话后真实生效）',
+            style: theme.textTheme.labelMedium?.copyWith(color: dsh.textTertiary),
           ),
+          const SizedBox(height: 8),
+          for (final item in models)
+            _buildModelCard(
+              context,
+              item,
+              isActive: _matchesModel(item, activeModel),
+              presets: modelPresets,
+              restartOnPick: true,
+              sourceTag: item.source == 'builtin' ? '官方内置' : '自定义渠道 · ${item.providerName}',
+            ),
+          if ((dshCfg?.piImportableCount ?? 0) > 0) ...[
+            const SizedBox(height: 4),
+            OutlinedButton.icon(
+              onPressed: _saving
+                  ? null
+                  : () => unawaited(
+                      _save(
+                        {'action': 'import-from-pi'},
+                        restart: true,
+                        okText: '已将 Pi 自定义模型同步到 DSH（API Key 已独立 0600 隔离保存）',
+                      ),
+                    ),
+              icon: const Icon(AppIcons.download, size: 18),
+              label: Text('从 Pi Agent 同步 ${dshCfg!.piImportableCount} 个自定义模型到 DSH'),
+            ),
+          ],
+          const SizedBox(height: 18),
+          const Divider(height: 1),
           const SizedBox(height: 14),
+          Text('自动压缩策略（compaction-basic）', style: theme.textTheme.labelMedium?.copyWith(color: dsh.textTertiary)),
+          const SizedBox(height: 4),
           SwitchListTile.adaptive(
             contentPadding: EdgeInsets.zero,
             title: const Text('启用自动压缩上下文'),
-            subtitle: const Text('关闭后在达到模型完整 1M 上限前不会自动触发摘要压缩'),
+            subtitle: const Text('关闭后在达到模型窗口上限前不会自动触发摘要压缩'),
             value: _dshAuto,
             onChanged: _saving ? null : (v) => setState(() => _dshAuto = v),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
-            '自动压缩触发比例（1M 窗口下约 ${(1000 * _dshRatio).round()}K 触发）',
+            '自动压缩触发比例（当前 ${(_dshRatio * 100).round()}%）',
             style: theme.textTheme.labelMedium?.copyWith(color: dsh.textTertiary),
           ),
           const SizedBox(height: 8),
@@ -534,7 +600,7 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
                 ),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
           Row(
             spacing: 10,
             children: [
@@ -558,7 +624,7 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
                             okText: _dshAuto ? 'DSH 压缩阈值已设为 ${(_dshRatio * 100).round()}%' : '已关闭 DSH 自动压缩',
                           ),
                         ),
-                  child: const Text('保存并重启 DSH 会话'),
+                  child: const Text('保存压缩策略并重启 DSH'),
                 ),
               ),
             ],
@@ -568,61 +634,42 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
     );
   }
 
-  Widget _buildAgy(BuildContext context, AgentContextConfig cfg) {
+  Widget _buildAgyReadOnly(BuildContext context, AgentContextConfig cfg) {
     const inset = SheetTitleBar.inset;
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
-    const presets = <(String?, String)>[
-      (null, '默认 (512K / 256K)'),
-      ('256K', '256K'),
-      ('512K', '512K'),
-      ('768K', '768K'),
-      ('1M', '1M'),
-    ];
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: inset),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            cfg.apiKeyMode
-                ? '当前为直连 GEMINI_API_KEY 模式，默认使用模型原始 1M 容量；如需提前自动压缩，可配置 AGY_CLI_AUTO_COMPACT_OVERRIDE。'
-                : 'Antigravity OAuth 服务端默认自动压缩上限为 Gemini 512K / Claude 256K。你也可以设置 AGY_CLI_AUTO_COMPACT_OVERRIDE 覆盖阈值（最终上限受账号/服务端策略约束）。',
-            style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final (val, label) in presets)
-                ChoiceChip(
-                  label: Text(label),
-                  selected: (_agyOverride?.toUpperCase()) == val?.toUpperCase(),
-                  onSelected: _saving ? null : (_) => setState(() => _agyOverride = val),
-                ),
-              ActionChip(
-                avatar: const Icon(AppIcons.configure, size: 15),
-                label: Text(_agyOverride != null && !presets.any((p) => p.$1?.toUpperCase() == _agyOverride!.toUpperCase()) ? '自定义: $_agyOverride' : '自定义'),
-                onPressed: _saving ? null : () => unawaited(_editAgyCustom()),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              cfg.apiKeyMode ? '直连 GEMINI_API_KEY（BYOK）模式' : 'Antigravity OAuth 服务端固定上下文上限',
+              style: theme.textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              cfg.apiKeyMode
+                  ? '当前为直连 API Key 模式，上下文窗口由所选模型原始容量（如 1M）决定，无需手动调节。'
+                  : 'Antigravity 账号模式下，服务端硬性固定自动压缩上限为 Gemini ${formatContextWindow(cfg.defaultGeminiWindow)} / Claude ${formatContextWindow(cfg.defaultClaudeWindow)}，客户端无法将其拉大至 1M，因此不提供无效档位选择。',
+              style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+            ),
+            if (cfg.agyAutoCompactOverride != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                '检测到外部环境变量 AGY_CLI_AUTO_COMPACT_OVERRIDE=${cfg.agyAutoCompactOverride}（仅可向下提前压缩）。',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
               ),
             ],
-          ),
-          const SizedBox(height: 18),
-          FilledButton(
-            onPressed: _saving
-                ? null
-                : () => unawaited(
-                    _save(
-                      {'agyAutoCompactOverride': _agyOverride},
-                      restart: true,
-                      okText: _agyOverride == null ? 'Antigravity 已恢复服务端默认上限' : 'Antigravity 阈值覆盖已设为 $_agyOverride',
-                    ),
-                  ),
-            child: const Text('保存并重启 Antigravity 会话'),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -639,7 +686,7 @@ class _AgentContextTuningSheetState extends ConsumerState<_AgentContextTuningShe
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Claude Code 的 200K / 1M（[1m]）窗口可直接通过模型列表切换；此处调节自动压缩触发比例（CLAUDE_AUTOCOMPACT_PCT_OVERRIDE）。',
+            'Claude Code 的 200K / 1M（[1m]）窗口可直接通过模型列表切换；此处调节真实生效的自动压缩触发比例（CLAUDE_AUTOCOMPACT_PCT_OVERRIDE）。',
             style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
           ),
           const SizedBox(height: 14),

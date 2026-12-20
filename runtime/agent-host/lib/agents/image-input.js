@@ -8,9 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentError } from './errors.js';
 
-// The channel's existing 4 MiB JSON frame must also carry text and the
-// base64 expansion. This is a transport limit, not a provider limit.
-const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+// The channel's 16 MiB JSON frame carries text plus base64 expansion (~1.33x).
+// Raising per-image (5 MiB) and per-message (10 MiB) caps avoids crushing multi-image
+// Gemini/MiniMax/Pi/DSH prompts down to 512px thumbnails.
+const MAX_SINGLE_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_MESSAGE_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
 export function imageLimits(limits) {
@@ -18,8 +20,8 @@ export function imageLimits(limits) {
   return {
     ...limits,
     mediaTypes: limits.mediaTypes.filter(type => MEDIA_TYPES.has(type)),
-    maxImageBytes: Math.min(limits.maxImageBytes, MAX_IMAGE_BYTES),
-    maxMessageImageBytes: Math.min(limits.maxMessageImageBytes, MAX_IMAGE_BYTES),
+    maxImageBytes: Math.min(limits.maxImageBytes, MAX_SINGLE_IMAGE_BYTES),
+    maxMessageImageBytes: Math.min(limits.maxMessageImageBytes, MAX_MESSAGE_IMAGE_BYTES),
   };
 }
 

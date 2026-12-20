@@ -618,7 +618,10 @@ class PiContextModelItem {
     required this.fullId,
     required this.name,
     this.contextWindow,
+    this.defaultContextWindow,
     this.maxTokens,
+    this.input = const ['text'],
+    this.source = 'custom',
   });
 
   final String provider;
@@ -627,10 +630,14 @@ class PiContextModelItem {
   final String fullId;
   final String name;
   final int? contextWindow;
+  final int? defaultContextWindow;
   final int? maxTokens;
+  final List<String> input;
+  final String source;
 
   factory PiContextModelItem.fromJson(Object? raw) {
     final m = asMapOrEmpty(raw);
+    final rawInput = [for (final v in asListOrEmpty(m['input'])) v.toString()];
     return PiContextModelItem(
       provider: asString(m['provider']) ?? '',
       providerName: asString(m['providerName']) ?? asString(m['provider']) ?? '',
@@ -638,7 +645,10 @@ class PiContextModelItem {
       fullId: asString(m['fullId']) ?? '',
       name: asString(m['name']) ?? asString(m['id']) ?? '',
       contextWindow: asInt(m['contextWindow']),
+      defaultContextWindow: asInt(m['defaultContextWindow']),
       maxTokens: asInt(m['maxTokens']),
+      input: rawInput.isEmpty ? const ['text'] : rawInput,
+      source: asString(m['source']) ?? 'custom',
     );
   }
 }
@@ -649,12 +659,20 @@ class DshCompactionConfig {
     this.thresholdRatio = 0.8,
     this.custom = false,
     this.path = '',
+    this.defaultProvider = 'deepseek-official',
+    this.defaultModel = 'deepseek-flash',
+    this.brokenDefault = false,
+    this.piImportableCount = 0,
   });
 
   final bool auto;
   final double thresholdRatio;
   final bool custom;
   final String path;
+  final String defaultProvider;
+  final String defaultModel;
+  final bool brokenDefault;
+  final int piImportableCount;
 
   factory DshCompactionConfig.fromJson(Object? raw) {
     final m = asMapOrEmpty(raw);
@@ -663,6 +681,10 @@ class DshCompactionConfig {
       thresholdRatio: (m['thresholdRatio'] is num) ? (m['thresholdRatio']! as num).toDouble() : 0.8,
       custom: m['custom'] == true,
       path: asString(m['path']) ?? '',
+      defaultProvider: asString(m['defaultProvider']) ?? 'deepseek-official',
+      defaultModel: asString(m['defaultModel']) ?? 'deepseek-flash',
+      brokenDefault: m['brokenDefault'] == true,
+      piImportableCount: asInt(m['piImportableCount']) ?? 0,
     );
   }
 }

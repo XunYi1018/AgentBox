@@ -58,7 +58,14 @@ import { SessionSettings } from './session-settings.js';
 import { FileUploads } from './file-upload.js';
 import { readInstructionFile, writeInstructionFile } from './instruction-files.js';
 import { newId } from '../hive/feed.js';
-import { contextEnvOverridesFor, isAgyApiKeyMode, normalizeContextBatch, normalizeContextUsageSummary } from '../agentbox-context.js';
+import {
+  contextEnvOverridesFor,
+  ensureDshAcpDefaults,
+  isAgyApiKeyMode,
+  normalizeContextBatch,
+  normalizeContextUsageSummary,
+  readAgentContextPrefs,
+} from '../agentbox-context.js';
 import { Node } from '../hive/node.js';
 
 export { AgentError };
@@ -386,7 +393,13 @@ export class AgentHub {
       useInstalledClaudeSdk(module, this.#dataRoot);
       const customSpecs = await this.#custom.list();
       const dshSpec = this.#dshAgent
-        ? this.#applyCommandOverride(attachPresetAcpChannel(DSH_AGENT, { resolveEnv: () => this.#cliEnvDelta() }), 'acp:dsh', true)
+        ? this.#applyCommandOverride(
+            attachPresetAcpChannel(DSH_AGENT, {
+              resolveEnv: () => ({ ...this.#cliEnvDelta(), ...contextEnvOverridesFor(this.#dataRoot, 'acp:dsh') }),
+            }),
+            'acp:dsh',
+            true,
+          )
         : undefined;
       if (dshSpec) this.#specs.set('acp:dsh', dshSpec);
       const mcodeSpec = this.#applyCommandOverride(
@@ -1359,6 +1372,12 @@ export class AgentHub {
     const servers = lent ? [...own ?? [], lent.server] : own;
     await this.#cliPaths.all().catch(() => {});
     const envSnapshot = await this.#cliEnv.resolve().catch(() => undefined);
+    if (backendId === 'acp:dsh') {
+      // 自动修复上游 dsh-acp-app 失效默认模型 deepseek-v4-flash，恢复 DeepSeek-V4.1-Flash 与视觉输入能力。
+      try { ensureDshAcpDefaults(); } catch (error) {
+        this.#logger?.warn?.(`agents: ensureDshAcpDefaults failed (${cleanAgentDiagnostic(error?.message ?? error)})`);
+      }
+    }
     let session;
     try { session = await backend.open(target, this.#host(backendId, cwd, locale, servers, { envSnapshot })); }
     catch (error) { lent?.end(); throw error; }
@@ -1419,6 +1438,18 @@ export class AgentHub {
     const savedMode = mode === undefined && target.kind === 'resume' ? await this.#sessionModes.get(key) : undefined;
     const targetMode = mode ?? savedMode;
     if (targetMode) await this.#applyStartMode(key, targetMode, mode !== undefined);
+    // MiniMax Code 新建会话时自动套用主机级默认上下文档位（确保全入口真实生效）。
+    if (backendId === 'acp:mcode' && target.kind === 'create') {
+      const preferredCw = readAgentContextPrefs(this.#dataRoot)?.mcodeDefaultContextWindow;
+      const cwCap = live.session.capabilities.contextWindow;
+      if (preferredCw && cwCap && cwCap.current() !== preferredCw && cwCap.list().some(o => o.id === preferredCw)) {
+        try {
+          await this.setContextWindow(key, preferredCw);
+        } catch (error) {
+          this.#logger?.warn?.(`agents: ${key} did not take default context window ${preferredCw} (${cleanAgentDiagnostic(error?.message ?? error)})`);
+        }
+      }
+    }
     if (this.#idleMs === 0) this.#reap();
     return key;
   }
@@ -1484,6 +1515,11 @@ export class AgentHub {
       // Input sent while a turn runs waits for it: Claude and Codex queue it themselves, ACP in this hub.
       queues: true,
       images: imageLimits(capabilities.images?.limits),
+      modalities: capabilities.modalities ?? {
+        image: capabilities.images !== undefined,
+        audio: false,
+        embeddedContext: false,
+      },
       models: capabilities.models === undefined ? null : {
         current: capabilities.models.current().model,
         options: await capabilities.models.list().catch(() => []),

@@ -466,11 +466,11 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
   // 附件 (pictures go with the message; files into the session's folder on the Host)
 
   /// Whether this chat reads pictures as pictures: the open session says;
-  /// before one, Claude, Codex and agy always do, another agent as its last
-  /// session did. Where it does not, a picture goes as a file.
+  /// before one, known multimodal agents default to true so first-turn photos
+  /// are never downgraded to plain file paths.
   bool _takesPictures(AgentChatView view) {
     if (view.started) return view.capabilities.images;
-    return const {'claude', 'codex', 'acp:agy'}.contains(view.backendId) ||
+    return const {'claude', 'codex', 'acp:agy', 'acp:mcode', 'acp:pi', 'acp:dsh'}.contains(view.backendId) ||
         ref.read(agentChatDefaultsProvider(view.backendId)).images;
   }
 

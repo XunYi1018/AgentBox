@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { BadAnswer } from './asks.js';
 import { AgentError } from './hub.js';
 
-const MAX_MESSAGE = 4 * 1024 * 1024;
+const MAX_MESSAGE = 16 * 1024 * 1024;
 const TARGET_KINDS = new Set(['create', 'resume']);
 const PLACEMENTS = new Set(['turn', 'steer', 'followup', 'now']);
 const DECISIONS = new Set(['allow-once', 'allow-always', 'reject']);

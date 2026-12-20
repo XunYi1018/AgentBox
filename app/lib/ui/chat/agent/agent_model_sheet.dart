@@ -223,7 +223,8 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
     final effort = _effort == null ? view.effort : _effort!.$1;
     final contextWindows = caps.contextWindows;
     final contextWindow = _contextWindow == null ? view.contextWindow : _contextWindow!.$1;
-    final supportsContextTuning = const {'acp:mcode', 'acp:pi', 'acp:dsh', 'acp:agy', 'claude', 'codex'}.contains(view.backendId);
+    // 仅对真实可调上下文长度/压缩策略的 Agent 展示入口（Antigravity OAuth 服务端固定 512K/256K 不可调）。
+    final supportsContextTuning = const {'acp:mcode', 'acp:pi', 'acp:dsh', 'claude', 'codex'}.contains(view.backendId);
     const inset = SheetTitleBar.inset;
 
     return SafeArea(

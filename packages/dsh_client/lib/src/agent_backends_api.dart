@@ -492,12 +492,16 @@ class AgentImageLimits {
 /// A picture sent with an input; [bytes] are an image of [mediaType].
 typedef AgentInputImage = ({String mediaType, List<int> bytes, String? name});
 
+/// Native multimodal prompt capabilities advertised by the live session.
+typedef AgentSessionModalities = ({bool image, bool audio, bool embeddedContext});
+
 /// What one open session supports; anything absent is not offered.
 class AgentSessionCapabilities {
   const AgentSessionCapabilities({
     this.permissions = false,
     this.questions = false,
     this.imageLimits,
+    this.modalities,
     this.model,
     this.models = const [],
     this.mode,
@@ -531,10 +535,20 @@ class AgentSessionCapabilities {
     final modes = asMap(map['modes']);
     final effort = asMap(map['effort']);
     final contextWindow = asMap(map['contextWindow']);
+    final modMap = asMap(map['modalities']);
+    final imageLimits = AgentImageLimits.fromJson(map['images']);
+    final AgentSessionModalities? modalities = modMap != null
+        ? (
+            image: asBool(modMap['image']) ?? (imageLimits != null),
+            audio: asBool(modMap['audio']) ?? false,
+            embeddedContext: asBool(modMap['embeddedContext']) ?? false,
+          )
+        : (imageLimits != null ? (image: true, audio: false, embeddedContext: false) : null);
     return AgentSessionCapabilities(
       permissions: asBool(map['permissions']) ?? false,
       questions: asBool(map['questions']) ?? false,
-      imageLimits: AgentImageLimits.fromJson(map['images']),
+      imageLimits: imageLimits,
+      modalities: modalities,
       model: asString(models?['current']),
       models: asListOrEmpty(models?['options']).map(AgentOption.fromJson).toList(growable: false),
       mode: asString(modes?['current']) ?? asString(map['mode']),
@@ -569,6 +583,11 @@ class AgentSessionCapabilities {
   /// Null: the session takes no pictures.
   final AgentImageLimits? imageLimits;
   bool get images => imageLimits != null;
+
+  /// Native multimodal prompt capabilities (image / audio / embeddedContext).
+  final AgentSessionModalities? modalities;
+  bool get supportsAudio => modalities?.audio ?? false;
+  bool get supportsEmbeddedContext => modalities?.embeddedContext ?? false;
 
   /// Null when the backend cannot switch models (the model is its call).
   final String? model;
@@ -636,6 +655,7 @@ class AgentSessionCapabilities {
     permissions: permissions,
     questions: questions,
     imageLimits: imageLimits,
+    modalities: modalities,
     model: model ?? this.model,
     models: models,
     mode: mode ?? this.mode,
