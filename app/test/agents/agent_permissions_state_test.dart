@@ -160,7 +160,9 @@ void main() {
     final tempDir = await Directory.systemTemp.createTemp('agent_perm_test_');
     addTearDown(() => tempDir.delete(recursive: true));
 
+    AgentAutoWakeController.resetCache();
     SharedPreferences.setMockInitialValues({
+      agentAutoWakePrefsKey: false,
       'agent_defaults.ssh.pc-asleep.claude': jsonEncode({'mode': 'default'}),
       'agent_session.ssh.pc-asleep.claude': jsonEncode({'sessionId': 's-old', 'cwd': '/work', 'title': 'Old chat'}),
     });
@@ -243,7 +245,9 @@ void main() {
     final tempDir = await Directory.systemTemp.createTemp('agent_perm_old_');
     addTearDown(() => tempDir.delete(recursive: true));
 
+    AgentAutoWakeController.resetCache();
     SharedPreferences.setMockInitialValues({
+      agentAutoWakePrefsKey: false,
       'agent_defaults.ssh.pc-asleep-old.claude': jsonEncode({'mode': 'default'}),
       'agent_session.ssh.pc-asleep-old.claude': jsonEncode({'sessionId': 's-old2', 'cwd': '/work', 'title': 'Old'}),
     });
@@ -335,7 +339,9 @@ void main() {
     final tempDir = await Directory.systemTemp.createTemp('agent_perm_live_');
     addTearDown(() => tempDir.delete(recursive: true));
 
+    AgentAutoWakeController.resetCache();
     SharedPreferences.setMockInitialValues({
+      agentAutoWakePrefsKey: false,
       'agent_defaults.ssh.pc-live.claude': jsonEncode({'mode': 'acceptEdits'}),
     });
 

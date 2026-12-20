@@ -33,6 +33,60 @@ export 'agent_backends_scan_state.dart'
 
 String get _lang => appL10n.localeName.startsWith('zh') ? 'zh' : 'en';
 
+/// Whether opening or returning to an Agent chat automatically wakes/pre-warms
+/// the active Agent session in the background (0 messages sent, 0 tokens spent).
+const agentAutoWakePrefsKey = 'agent_auto_wake.v1';
+
+/// Reads the persisted auto-wake preference directly from [SharedPreferences]
+/// (defaults to `true` so reopening an Agent never requires sending "hi").
+Future<bool> readAgentAutoWake() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getBool(agentAutoWakePrefsKey) ?? true;
+    AgentAutoWakeController._cached = stored;
+    return stored;
+  } catch (_) {
+    return AgentAutoWakeController._cached ?? true;
+  }
+}
+
+class AgentAutoWakeController extends Notifier<bool> {
+  static bool? _cached;
+  int _seq = 0;
+
+  @visibleForTesting
+  static void resetCache() => _cached = null;
+
+  @override
+  bool build() {
+    final seq = ++_seq;
+    final initial = _cached ?? true;
+    unawaited(_load(seq));
+    return initial;
+  }
+
+  Future<void> _load(int seq) async {
+    final stored = await readAgentAutoWake();
+    if (ref.mounted && _seq == seq && state != stored) {
+      state = stored;
+    }
+  }
+
+  Future<void> set(bool enabled) async {
+    ++_seq;
+    _cached = enabled;
+    state = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(agentAutoWakePrefsKey, enabled);
+    } catch (_) {}
+  }
+}
+
+final agentAutoWakeProvider = NotifierProvider<AgentAutoWakeController, bool>(
+  AgentAutoWakeController.new,
+);
+
 /// Sentinel stored in `startup_agent.<kind>.<id>` to always launch into native DSH.
 const dshStartupAgentId = 'dsh';
 
@@ -519,6 +573,24 @@ class AgentChatController extends Notifier<AgentChatView> {
   /// Detached while the app is away ([_park]); attached again on the way back.
   var _parked = false;
 
+  /// Suppresses automatic re-wake after the user or Host explicitly ended the
+  /// session, until the user manually wakes, sends, switches chats, or starts a new chat.
+  var _suppressAutoWake = false;
+
+  /// Ensures automatic wake runs at most once per fresh/unattached generation
+  /// unless workspace or user action resets it.
+  var _autoWakeAttempted = false;
+
+  /// In-flight wake/pre-warm future so concurrent taps or immediate `send()`
+  /// coalesce onto the same session open instead of spawning duplicate processes.
+  Future<bool>? _wakingFuture;
+  var _wakingGeneration = -1;
+  var _activeWakeSilent = false;
+
+  /// Session key of a 0-message pre-warmed blank session so switching away or
+  /// disposing cleanly retires it instead of burning a `maxLive` slot.
+  String? _prewarmedKey;
+
   /// What 重试 does.
   Future<void> Function()? _again;
 
@@ -529,6 +601,9 @@ class AgentChatController extends Notifier<AgentChatView> {
   Stream<String> get toasts => _toasts.stream;
 
   String get _hostKey => '${_host.kind.name}.${_host.id}';
+
+  bool get _hasConversationContent =>
+      _events.any((e) => e['type'] == 'user.message' || e['type'] == 'assistant.message') || _pending != null;
 
   @override
   AgentChatView build() {
@@ -542,6 +617,12 @@ class AgentChatController extends Notifier<AgentChatView> {
     _conversation++;
     _parked = false;
     _attaching = null;
+    _suppressAutoWake = false;
+    _autoWakeAttempted = false;
+    _wakingFuture = null;
+    _wakingGeneration = -1;
+    _activeWakeSilent = false;
+    _prewarmedKey = null;
     _blank();
     if (backend == null || connection == null) return _fresh();
 
@@ -549,6 +630,30 @@ class AgentChatController extends Notifier<AgentChatView> {
     _channel = channel;
     _pushes = channel.pushes.listen(_onPush);
     final lifecycle = AppLifecycleListener(onResume: () => unawaited(_reattach()), onPause: _park);
+    // If backend scan completes slightly after build() and reveals the active
+    // backend is installed and signed in, trigger one-shot silent auto-wake.
+    ref.listen<AsyncValue<AgentBackendsSnapshot?>>(agentBackendsProvider, (_, next) {
+      final info = next.value?.backends.where((b) => b.id == _backend).firstOrNull;
+      if (info != null && _isBackendAutoWakeReady(info) && state.session == null && !state.opening) {
+        unawaited(_maybeAutoWake(channel, _generation));
+      }
+    });
+    // If the user switches workspace on a pre-warmed blank new chat (0 messages),
+    // retire the stale-cwd empty session and re-warm in the newly chosen folder.
+    ref.listen<String?>(agentNewChatCwdProvider, (previous, next) {
+      final session = state.session;
+      if (session == null || next == null || next.isEmpty || next == session.cwd) return;
+      if (_hasConversationContent || _events.isNotEmpty || state.running || state.saved != null) return;
+      final oldKey = session.key;
+      final nextGen = ++_generation;
+      _suppressAutoWake = false;
+      _autoWakeAttempted = false;
+      _prewarmedKey = null;
+      _blank();
+      state = _fresh(connected: state.connected);
+      unawaited(channel.close(oldKey).catchError((_) {}));
+      unawaited(Future.microtask(() => _maybeAutoWake(channel, nextGen)));
+    });
     ref.onDispose(() {
       lifecycle.dispose();
       _retryTimer?.cancel();
@@ -556,13 +661,28 @@ class AgentChatController extends Notifier<AgentChatView> {
       _save();
       unawaited(_cache.flush());
       unawaited(_pushes?.cancel());
-      unawaited(channel.dispose());
+      final unusedPrewarm = _prewarmedKey;
+      _prewarmedKey = null;
+      if (unusedPrewarm != null) {
+        unawaited(
+          channel
+              .close(unusedPrewarm)
+              .catchError((_) {})
+              .timeout(const Duration(seconds: 2), onTimeout: () {})
+              .whenComplete(() => channel.dispose()),
+        );
+      } else {
+        unawaited(channel.dispose());
+      }
       if (identical(_channel, channel)) _channel = null;
     });
     final name = _keyPref(_host, backend);
     final known = _recalled.containsKey(name);
     final saved = _recalled[name];
-    if (known && saved == null) return _fresh();
+    if (known && saved == null) {
+      unawaited(Future.microtask(() => _maybeAutoWake(channel, generation)));
+      return _fresh();
+    }
     unawaited(Future.microtask(() => _restore(channel, generation)));
     // Remembered and known already: there in the first frame. Not read yet:
     // nothing shows for the moment that takes, rather than a new chat.
@@ -637,8 +757,60 @@ class AgentChatController extends Notifier<AgentChatView> {
     state = _view(opening: state.opening, waking: state.waking, error: state.error, retryable: state.retryable);
   }
 
+  static bool _isBackendAutoWakeReady(AgentBackendInfo info) =>
+      info.installed && !info.signInMissing && !info.isBroken && !info.isChecking && !info.isNotInstalled;
+
+  /// Whether automatic silent wake should proceed for the current backend.
+  /// Returns false if detection explicitly reports missing install / sign-in /
+  /// broken CLI, or is mid-check (a listener retries once detection settles).
+  bool _canAutoWakeBackend() {
+    final snapshot = ref.read(agentBackendsProvider);
+    if (snapshot.hasError) return false;
+    final backends = snapshot.value?.backends;
+    if (backends == null) {
+      // If a scan explicitly determined this host does not support agents, skip;
+      // otherwise allow silent wake (e.g. cold boot before scan cache or tests).
+      return !snapshot.hasValue;
+    }
+    final info = backends.where((b) => b.id == _backend).firstOrNull;
+    if (info == null) return true;
+    return _isBackendAutoWakeReady(info);
+  }
+
+  /// Automatically wakes/pre-warms ONLY the currently active Agent when the
+  /// user's auto-wake preference is enabled and the session was not manually ended.
+  Future<void> _maybeAutoWake(AgentChannel channel, int generation) async {
+    if (!ref.mounted || generation != _generation || !identical(channel, _channel)) return;
+    if (_suppressAutoWake || _autoWakeAttempted || state.session != null || state.opening || !state.connected) return;
+    if (!await readAgentAutoWake()) return;
+    if (!ref.mounted || generation != _generation || !identical(channel, _channel)) return;
+    if (_suppressAutoWake || _autoWakeAttempted || state.session != null || state.opening || !state.connected) return;
+    if (!_canAutoWakeBackend()) return;
+    _autoWakeAttempted = true;
+    await wake(silent: true);
+  }
+
+  /// Tracks an in-flight wake/resume operation so concurrent `wake()` taps or
+  /// an immediate `send()` coalesce cleanly onto the same Host session open.
+  Future<bool> _trackWake(int generation, bool silent, Future<bool> Function() run) async {
+    _wakingGeneration = generation;
+    _activeWakeSilent = silent;
+    final future = run();
+    _wakingFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_wakingFuture, future)) {
+        _wakingFuture = null;
+        _wakingGeneration = -1;
+        _activeWakeSilent = false;
+      }
+    }
+  }
+
   /// The conversation this engine was last on, back on screen: attached where
-  /// it still runs, else asleep.
+  /// it still runs, automatically woken when [agentAutoWakeProvider] is enabled,
+  /// else asleep.
   Future<void> _restore(AgentChannel channel, int generation) async {
     final backend = _backend;
     final name = _keyPref(_host, backend);
@@ -652,13 +824,31 @@ class AgentChatController extends Notifier<AgentChatView> {
     }
     if (!ref.mounted || generation != _generation || !identical(channel, _channel)) return;
     final saved = _recalled[name];
+    final autoWake = !_suppressAutoWake && await readAgentAutoWake();
+    if (!ref.mounted || generation != _generation || !identical(channel, _channel)) return;
     if (saved == null) {
       if (state.loading) state = _view();
+      if (autoWake) await _maybeAutoWake(channel, generation);
       return;
     }
     if (state.saved != saved) state = _shown(saved);
+    final shouldWake = autoWake && _canAutoWakeBackend();
+    if (shouldWake) _autoWakeAttempted = true;
     // Asleep with nothing kept to show is a new chat: it is in the list still.
-    await _open(saved, generation, wake: _Wake.never, quiet: true);
+    final ok = shouldWake
+        ? await _trackWake(
+            generation,
+            true,
+            () => _open(saved, generation, wake: _Wake.always, quiet: true, silentFailure: _activeWakeSilent),
+          )
+        : await _open(saved, generation, wake: _Wake.never, quiet: true);
+    if (!ref.mounted || generation != _generation || !identical(channel, _channel)) return;
+    // If the remembered session had no kept history and was reset to a fresh chat,
+    // pre-warm the new chat cleanly when auto-wake is enabled.
+    if (ok && state.session == null && state.saved == null && autoWake) {
+      _autoWakeAttempted = false;
+      await _maybeAutoWake(channel, generation);
+    }
   }
 
   static AgentConversation? _decode(String? stored, String backend) {
@@ -734,7 +924,13 @@ class AgentChatController extends Notifier<AgentChatView> {
   /// conversation has taken it meanwhile. [quiet]: with nothing to show (not
   /// running and nothing kept, or gone from the Host) it is a new chat
   /// without a word.
-  Future<bool> _open(AgentConversation saved, int generation, {required _Wake wake, bool quiet = false}) async {
+  Future<bool> _open(
+    AgentConversation saved,
+    int generation, {
+    required _Wake wake,
+    bool quiet = false,
+    bool silentFailure = false,
+  }) async {
     final channel = _channel;
     if (channel == null) return false;
     // What the disk kept of it says whether its history has to be fetched.
@@ -768,7 +964,7 @@ class AgentChatController extends Notifier<AgentChatView> {
             return true;
           }
         }
-        if (_events.isNotEmpty && !state.waking) state = _view(opening: true, waking: true);
+        if (!state.waking) state = _view(opening: true, waking: true, loading: _events.isEmpty);
         attachment = await _resume(channel, saved, mode: _pendingMode);
       }
       if (!ref.mounted || !identical(channel, _channel)) return false;
@@ -783,7 +979,7 @@ class AgentChatController extends Notifier<AgentChatView> {
       return true;
     } catch (error) {
       if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return false;
-      _openFailed(saved, error, wake: wake, quiet: quiet);
+      _openFailed(saved, error, wake: wake, quiet: quiet, silentFailure: silentFailure);
       return false;
     }
   }
@@ -795,13 +991,69 @@ class AgentChatController extends Notifier<AgentChatView> {
     state = _view(session: null, saved: saved, connected: true);
   }
 
-  /// Starts the asleep conversation's agent again without a message (its
-  /// whole history comes with it).
-  Future<void> wake() async {
+  /// Wakes the active Agent on the Host without sending any message or spending
+  /// tokens: resumes an asleep historical conversation (`saved != null`) or
+  /// pre-warms a brand-new session (`saved == null && session == null`).
+  ///
+  /// When [silent] is true (background auto-wake), non-fatal failures quietly
+  /// leave the conversation ready for manual wake or direct send without error
+  /// banner spam.
+  Future<bool> wake({bool silent = false}) async {
+    final channel = _channel;
+    if (channel == null) return false;
+    if (state.session != null) return true;
+    if (!silent) {
+      _suppressAutoWake = false;
+      _autoWakeAttempted = false;
+    }
+    if (_wakingFuture != null && _wakingGeneration == _generation) {
+      if (!silent) _activeWakeSilent = false;
+      return _wakingFuture!;
+    }
+    if (state.opening) return false;
+    final generation = _generation;
+    return _trackWake(generation, silent, () => _runWake(channel, generation));
+  }
+
+  Future<bool> _runWake(AgentChannel channel, int generation) async {
+    if (!await _reattach()) {
+      if (!_activeWakeSilent && ref.mounted && generation == _generation) {
+        _again = () => wake();
+        state = _view(connected: false, error: appL10n.agentBackendOffline, retryable: true);
+      }
+      return false;
+    }
+    if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return false;
+    if (state.session != null) return true;
+
     final saved = state.saved;
-    if (saved == null || state.session != null || state.opening) return;
-    state = _view(opening: true, waking: true, loading: true);
-    await _open(saved, _generation, wake: _Wake.always);
+    if (saved != null) {
+      state = _view(opening: true, waking: true, loading: _events.isEmpty);
+      return _open(saved, generation, wake: _Wake.always, quiet: _activeWakeSilent, silentFailure: _activeWakeSilent);
+    }
+
+    state = _view(opening: true, waking: true);
+    try {
+      await _create(channel, generation, remember: false);
+      return ref.mounted && generation == _generation && state.session != null;
+    } on _Superseded {
+      return false;
+    } catch (error) {
+      if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return false;
+      if (_activeWakeSilent) {
+        state = _view(session: null, saved: null, connected: _problemOf(error) != _Problem.offline);
+        return false;
+      }
+      _again = () => wake();
+      state = _view(
+        session: null,
+        saved: null,
+        connected: _problemOf(error) != _Problem.offline,
+        error: _describe(error),
+        retryable: true,
+      );
+      return false;
+    }
   }
 
   /// An answer nobody waits for any more: its attachment goes back.
@@ -810,12 +1062,22 @@ class AgentChatController extends Notifier<AgentChatView> {
     if (key != state.conversationKey) unawaited(channel.detach(key).catchError((_) {}));
   }
 
-  void _openFailed(AgentConversation saved, Object error, {required _Wake wake, required bool quiet}) {
+  void _openFailed(
+    AgentConversation saved,
+    Object error, {
+    required _Wake wake,
+    required bool quiet,
+    bool silentFailure = false,
+  }) {
     // What shows of it is no longer moving.
     _rest();
     switch (_problemOf(error)) {
       case final problem && (_Problem.offline || _Problem.timeout):
         // Still wanted: it stays remembered and is tried again.
+        if (silentFailure && problem == _Problem.timeout) {
+          _sleep(saved);
+          return;
+        }
         _again = () => _open(saved, _generation, wake: wake);
         final late = problem == _Problem.timeout;
         state = _view(
@@ -835,9 +1097,13 @@ class AgentChatController extends Notifier<AgentChatView> {
           state = _fresh(error: quiet ? null : appL10n.agentOpenGone);
         } else {
           // Still there to read; a new chat is the way on.
-          state = _view(session: null, saved: saved, connected: true, error: appL10n.agentOpenGone);
+          state = _view(session: null, saved: saved, connected: true, error: quiet ? null : appL10n.agentOpenGone);
         }
       default:
+        if (silentFailure) {
+          _sleep(saved);
+          return;
+        }
         _again = () => _open(saved, _generation, wake: wake);
         state = _view(session: null, saved: saved, connected: true, error: _describe(error), retryable: true);
     }
@@ -868,7 +1134,7 @@ class AgentChatController extends Notifier<AgentChatView> {
     unawaited(channel.detach(session.key).catchError((_) {}));
   }
 
-  void _adopt(AgentAttachment attachment) {
+  void _adopt(AgentAttachment attachment, {bool remember = true}) {
     final session = attachment.session;
     _turn = session.turn;
     // The log already on screen (kept from last time) changes nothing there,
@@ -888,7 +1154,12 @@ class AgentChatController extends Notifier<AgentChatView> {
     _transcript.syntheticBypass = attachment.capabilities.syntheticBypass;
     _settlePending();
     state = _view(session: session, saved: null, capabilities: attachment.capabilities, connected: true);
-    unawaited(_remember(_conversationOf(session)));
+    if (remember || _hasConversationContent) {
+      _prewarmedKey = null;
+      unawaited(_remember(_conversationOf(session)));
+    } else {
+      _prewarmedKey = session.key;
+    }
     _save();
     // The agent's settings page offers what its sessions offer.
     unawaited(ref.read(agentChatDefaultsProvider(_backend).notifier).learn(attachment.capabilities));
@@ -922,13 +1193,22 @@ class AgentChatController extends Notifier<AgentChatView> {
   }
 
   /// The session is gone from the Host (it ended there, or was closed to make
-  /// room): the conversation stays, and the next message brings it back.
+  /// room): the conversation stays, and the next message or manual wake brings
+  /// it back (suppressing immediate auto-wake so explicit sleep/close sticks).
   void _ended() {
     final session = state.session;
     if (session == null) return;
+    _suppressAutoWake = true;
+    _prewarmedKey = null;
     _transcript.status = 'disposed';
     _touched = true;
     _turn = null;
+    final hasHistory = _events.isNotEmpty || _recalled[_keyPref(_host, _backend)]?.sessionId == session.sessionId;
+    if (!hasHistory) {
+      _blank();
+      state = _fresh(connected: state.connected);
+      return;
+    }
     state = _view(session: null, saved: _conversationOf(session));
     _save();
   }
@@ -950,7 +1230,7 @@ class AgentChatController extends Notifier<AgentChatView> {
   }
 
   /// Opens a new session, set up as the agent's settings choose for new chats.
-  Future<void> _create(AgentChannel channel, int generation) async {
+  Future<void> _create(AgentChannel channel, int generation, {bool remember = true}) async {
     final defaults = await readAgentChatDefaults(_host, _backend);
     if (!ref.mounted || !identical(channel, _channel) || generation != _generation) throw const _Superseded();
     final attachment = await channel.create(_backend, cwd: _cwd(), lang: _lang, mode: defaults.mode);
@@ -960,7 +1240,7 @@ class AgentChatController extends Notifier<AgentChatView> {
       unawaited(channel.close(attachment.session.key).catchError((_) {}));
       throw const _Superseded();
     }
-    _adopt(attachment);
+    _adopt(attachment, remember: remember);
     bool differs(List<AgentOption> options, String? current, String? pick) =>
         pick != null && pick != current && options.any((option) => option.id == pick);
     final caps = state.capabilities;
@@ -1001,16 +1281,52 @@ class AgentChatController extends Notifier<AgentChatView> {
   Future<bool> _attachAgain() async {
     if ((state.connected && !_parked) || _channel == null) return true;
     _parked = false;
+    final channel = _channel!;
+    final generation = _generation;
+    final autoWake = !_suppressAutoWake && await readAgentAutoWake();
+    if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return true;
     final session = state.session;
     final shown = session == null ? state.saved : _conversationOf(session);
     if (shown == null) {
-      // A new chat holds nothing on the Host: the next request connects.
+      // A new chat holds nothing on the Host: reconnect cleanly and pre-warm
+      // in the background if auto-wake is enabled.
       state = _view(opening: state.opening, connected: true);
+      if (autoWake && state.session == null && !state.opening) {
+        _autoWakeAttempted = false;
+        unawaited(_maybeAutoWake(channel, generation));
+      }
       return true;
     }
+    final wasPrewarmedEmpty =
+        session != null && _events.isEmpty && _recalled[_keyPref(_host, _backend)]?.sessionId != session.sessionId;
     _reattaching = true;
     try {
-      if (await _open(shown, _generation, wake: _Wake.never)) return true;
+      if (wasPrewarmedEmpty) {
+        // Re-attach if still alive; if the Host reaped the idle empty pre-warmed
+        // session while backgrounded, reset cleanly to a fresh chat & re-warm.
+        final live = await _attach(channel, shown);
+        if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return true;
+        if (live != null) {
+          _adopt(live, remember: false);
+          return true;
+        }
+        _blank();
+        state = _fresh(connected: true);
+        if (autoWake) {
+          _autoWakeAttempted = false;
+          unawaited(_maybeAutoWake(channel, generation));
+        }
+        return true;
+      }
+      final shouldWake = autoWake && _canAutoWakeBackend();
+      if (await _open(shown, generation, wake: shouldWake ? _Wake.always : _Wake.never, silentFailure: shouldWake)) {
+        return true;
+      }
+    } catch (error) {
+      if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return true;
+      if (_problemOf(error) == _Problem.offline || _problemOf(error) == _Problem.timeout) {
+        state = _view(session: null, saved: wasPrewarmedEmpty ? null : shown, connected: false);
+      }
     } finally {
       _reattaching = false;
     }
@@ -1161,6 +1477,7 @@ class AgentChatController extends Notifier<AgentChatView> {
       return false;
     }
     final generation = _generation;
+    _suppressAutoWake = false;
     if (!await _reattach()) {
       if (ref.mounted && generation == _generation) state = _view(error: appL10n.agentBackendOffline);
       return false;
@@ -1177,6 +1494,12 @@ class AgentChatController extends Notifier<AgentChatView> {
     state = _view(opening: state.session == null, waking: state.saved != null);
     var submitted = false;
     try {
+      // Coalesce onto any in-flight background wake for this conversation so
+      // sending immediately while waking never spawns a duplicate Agent process.
+      if (state.session == null && _wakingFuture != null && _wakingGeneration == generation) {
+        await _wakingFuture;
+        if (!ref.mounted || generation != _generation) return false;
+      }
       // An asleep conversation wakes first: the message goes into its own session.
       if (state.session == null) await _session(channel, generation);
       final key = state.session!.key;
@@ -1223,6 +1546,12 @@ class AgentChatController extends Notifier<AgentChatView> {
         _pending = null;
         state = _view(error: receipt.reason ?? appL10n.agentBackendBusy);
         return false;
+      }
+      // Persist the conversation as soon as the first real message is accepted
+      // (a pre-warmed blank session intentionally waits until now to remember).
+      _prewarmedKey = null;
+      if (state.session case final liveSession?) {
+        unawaited(_remember(_conversationOf(liveSession)));
       }
       if (running) {
         // A queued message shows in the backend's own queue from here.
@@ -1580,19 +1909,32 @@ class AgentChatController extends Notifier<AgentChatView> {
   /// Leaves the session running on the Host and starts a new conversation.
   Future<void> newChat() async {
     final key = state.session?.key;
-    _generation++;
+    final hadHistory = _hasConversationContent || _events.isNotEmpty;
+    final generation = ++_generation;
+    _suppressAutoWake = false;
+    _autoWakeAttempted = false;
+    _prewarmedKey = null;
     _save();
     _conversation++;
     _blank();
     state = _fresh(connected: state.connected);
     await _remember(null);
-    if (key != null) await _guard(() => _channel!.detach(key), quiet: true);
+    if (key != null) {
+      await _guard(
+        () => hadHistory ? _channel!.detach(key) : _channel!.close(key),
+        quiet: true,
+      );
+    }
+    final channel = _channel;
+    if (channel != null && ref.mounted && generation == _generation) {
+      unawaited(Future.microtask(() => _maybeAutoWake(channel, generation)));
+    }
   }
 
   /// Opens one of the backend's saved sessions: on screen at once, from what
   /// the phone kept of it. Attached where it runs on the Host; where it does
-  /// not, it stays asleep, and its agent is only started here when the phone
-  /// kept nothing of it (its history has to come from somewhere).
+  /// not, automatically woken when [agentAutoWakeProvider] is enabled, else it
+  /// stays asleep until woken or messaged.
   Future<void> resume(AgentSessionSummary summary) async {
     final channel = _channel;
     if (channel == null) return;
@@ -1600,7 +1942,11 @@ class AgentChatController extends Notifier<AgentChatView> {
     // Already here (attached, or asleep with something to read), or on its way.
     if (here && (state.session != null || state.opening || _events.isNotEmpty)) return;
     final previous = state.session?.key;
+    final previousHadHistory = _hasConversationContent || _events.isNotEmpty;
     final generation = ++_generation;
+    _suppressAutoWake = false;
+    _autoWakeAttempted = false;
+    _prewarmedKey = null;
     final saved = (sessionId: summary.id, cwd: summary.cwd, title: summary.title);
     if (here) {
       // Its last open failed: again, in place.
@@ -1612,8 +1958,21 @@ class AgentChatController extends Notifier<AgentChatView> {
       state = _shown(saved, connected: state.connected);
     }
     unawaited(_remember(saved));
-    if (previous != null) unawaited(channel.detach(previous).catchError((_) {}));
-    await _open(saved, generation, wake: _Wake.unlessKept);
+    if (previous != null) {
+      unawaited((previousHadHistory ? channel.detach(previous) : channel.close(previous)).catchError((_) {}));
+    }
+    final autoWake = await readAgentAutoWake();
+    if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return;
+    final shouldWake = autoWake && _canAutoWakeBackend();
+    if (shouldWake) {
+      await _trackWake(
+        generation,
+        true,
+        () => _open(saved, generation, wake: _Wake.always, silentFailure: _activeWakeSilent),
+      );
+    } else {
+      await _open(saved, generation, wake: _Wake.unlessKept);
+    }
   }
 
   Future<void> _guard(Future<void> Function() action, {bool quiet = false}) async {

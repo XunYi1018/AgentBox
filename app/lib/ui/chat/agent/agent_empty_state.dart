@@ -55,6 +55,10 @@ class AgentEmptyState extends ConsumerWidget {
     required this.label,
     required this.opening,
     required this.onSuggestion,
+    this.waking = false,
+    this.started = false,
+    this.connected = true,
+    this.onWake,
   });
 
   final String backendId;
@@ -64,6 +68,18 @@ class AgentEmptyState extends ConsumerWidget {
 
   /// The agent is starting: the cards wait.
   final bool opening;
+
+  /// Background or manual zero-token wake is in progress.
+  final bool waking;
+
+  /// Whether the active Agent session is already live and ready on the Host.
+  final bool started;
+
+  /// Whether the Host connection is currently available.
+  final bool connected;
+
+  /// Manual one-tap wake callback when not yet started.
+  final VoidCallback? onWake;
 
   /// A card's prompt.
   final ValueChanged<String> onSuggestion;
@@ -169,6 +185,28 @@ class AgentEmptyState extends ConsumerWidget {
             onTap: pickFolder,
           ),
         ),
+        if (started)
+          _EmptyWakeChip(
+            key: const ValueKey('agent-empty-ready'),
+            icon: AppIcons.success,
+            color: DshColors.of(context).success,
+            label: '已就绪',
+          )
+        else if (waking)
+          _EmptyWakeChip(
+            key: const ValueKey('agent-empty-waking'),
+            loading: true,
+            color: Theme.of(context).colorScheme.primary,
+            label: l10n.agentWaking,
+          )
+        else if (!opening && connected && onWake != null)
+          _EmptyWakeChip(
+            key: const ValueKey('agent-empty-wake'),
+            icon: AppIcons.running,
+            color: Theme.of(context).colorScheme.primary,
+            label: '唤醒就绪',
+            onTap: onWake,
+          ),
       ],
     );
     return Align(
@@ -179,7 +217,7 @@ class AgentEmptyState extends ConsumerWidget {
           starting: opening,
           hero: _HeroMark(id: backendId, label: label, size: compact ? 34 : 44),
           title: label,
-          subtitle: opening ? l10n.agentWelcomeStarting : agentIntro(l10n, backendId) ?? '',
+          subtitle: opening || waking ? l10n.agentWaking : agentIntro(l10n, backendId) ?? '',
           options: options,
           suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions)) ? suggestions(l10n) : const [],
           tips: tips(l10n, backendId),
@@ -228,6 +266,73 @@ class _HeroMark extends StatelessWidget {
           ),
           image(null),
         ],
+      ),
+    );
+  }
+}
+
+/// 空态选项行中的轻量唤醒状态/操作项（与 `SetupItem` 等高对齐）。
+class _EmptyWakeChip extends StatelessWidget {
+  const _EmptyWakeChip({
+    super.key,
+    required this.label,
+    required this.color,
+    this.icon,
+    this.loading = false,
+    this.onTap,
+  });
+
+  final String label;
+  final Color color;
+  final IconData? icon;
+  final bool loading;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final body = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: SetupItem.height),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (loading)
+              SizedBox.square(
+                dimension: 12,
+                child: CircularProgressIndicator(strokeWidth: 1.6, color: color),
+              )
+            else if (icon != null)
+              Icon(icon, size: 14, color: color),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 13,
+                color: color,
+                fontWeight: onTap != null ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (onTap == null) return body;
+    return Semantics(
+      button: true,
+      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const SquircleBorder(borderRadius: AppShape.radiusSm),
+          child: body,
+        ),
       ),
     );
   }

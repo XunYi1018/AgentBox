@@ -56,6 +56,7 @@ import 'agent/agent_lane_page.dart';
 import 'agent/agent_mode_sheet.dart';
 import 'agent/agent_model_sheet.dart';
 import 'agent/agent_usage_sheet.dart';
+import 'agent/agent_wake_capsule.dart';
 import 'agent_chat_list.dart';
 import 'chat_chrome.dart';
 import 'chat_header.dart';
@@ -785,7 +786,9 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
     final controller = _controller;
     // As short as DSH's own: the pill has room for a few words beside the
     // title, and the agent's name is what tells this chat apart.
-    final started = view.started || view.saved != null || view.items.isNotEmpty;
+    // 区分「已有对话内容/历史会话」与「空会话已预热」，避免空会话预热后提前藏掉顶部模型选择或冒出多余的「+」。
+    final hasConversation = view.saved != null || view.items.isNotEmpty || view.pending != null;
+    final started = view.started || hasConversation;
     final connected = view.connected && connection != null;
     final viewport = ChatViewport.of(context);
     final narrow = viewport.narrow;
@@ -815,9 +818,11 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
         ? HeaderStatus(StatusTone.warn, l10n.chatReconnecting)
         : starting != null
         ? HeaderStatus(StatusTone.busy, starting)
-        // No process on the Host: the next message starts its agent again.
+        // No process on the Host: the next message or one-tap wake starts its agent again.
         : view.session == null && view.saved != null
         ? HeaderStatus(StatusTone.idle, l10n.agentAsleep)
+        : view.session == null && view.saved == null
+        ? const HeaderStatus(StatusTone.idle, '未唤醒')
         : view.stopping
         ? HeaderStatus(StatusTone.busy, l10n.commonStopping)
         : approval != null || question != null
@@ -865,6 +870,7 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
     // even in default/auto mode so users can always inspect or switch it.
     final modes = ref.watch(agentChatControlsProvider).view;
     final hasModeEntry = agentShowsMode(modes);
+    final showWakeCapsule = !view.started && connected;
     final modeBesideStrip = activity != null && !typing && hasModeEntry;
 
     final scaffold = Scaffold(
@@ -887,7 +893,15 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
                   child: AgentEmptyState(
                     backendId: view.backendId,
                     label: label,
-                    opening: view.opening,
+                    // 后台零消耗唤醒期间不置灰建议卡片：点击建议会直接复用当前唤醒任务并发送。
+                    opening: view.opening && !view.waking,
+                    waking: view.opening && view.waking,
+                    started: view.started,
+                    connected: connected,
+                    onWake: () {
+                      Feel.tick();
+                      unawaited(controller.wake());
+                    },
                     onSuggestion: _suggest,
                   ),
                 )
@@ -934,7 +948,7 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
             detail: headerDetails.isEmpty ? null : headerDetails.join(' · '),
             onOpenDrawer: widget.onOpenDrawer,
             back: widget.back,
-            onNewChat: started
+            onNewChat: hasConversation
                 ? () {
                     Feel.tick();
                     unawaited(controller.newChat());
@@ -947,7 +961,7 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
             // room, and the model moves to the composer's foot. A new chat's
             // title is only 「新对话」: the model it will start on sits here,
             // once there is a Host to send to.
-            trailing: narrow && (started || !connected) ? null : const AgentModelChip(),
+            trailing: narrow && (hasConversation || !connected) ? null : const AgentModelChip(),
             dshSession: false,
           ),
           palette: PopScope<Object?>(
@@ -997,20 +1011,28 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
                       ),
               ),
             ),
-            // Always show the compact permission entry above the composer when idle
-            // (calm on default, highlighted with quick-reset on bypass).
+            // Always show the compact permission entry and one-tap wake capsule
+            // above the composer when idle.
             SmoothSize(
               duration: AppMotion.of(context, AppMotion.standard),
               curve: AppMotion.std,
               alignment: Alignment.bottomLeft,
-              child: activity == null && !typing && !awaited && hasModeEntry
+              child: activity == null && !typing && !awaited && (hasModeEntry || showWakeCapsule)
                   ? Padding(
                       padding: const EdgeInsets.only(bottom: 8),
                       child: Align(
                         alignment: Alignment.centerLeft,
                         child: PetPerch(
                           kind: PerchKind.banner,
-                          child: AgentModeCapsule(view: modes),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (hasModeEntry) AgentModeCapsule(view: modes),
+                              if (showWakeCapsule) AgentWakeCapsule(view: view, label: label),
+                            ],
+                          ),
                         ),
                       ),
                     )
@@ -1071,7 +1093,8 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
                   connected: connected,
                   running: view.running,
                   stopping: view.stopping,
-                  busy: view.opening || view.pending != null,
+                  // 后台自动预热期间允许直接点发送（send() 会自动复用正在进行的唤醒任务，不重复建会话）。
+                  busy: view.pending != null || (view.opening && !view.waking),
                   // The tool row and the strip already say an approval waits:
                   // the hint stays the plain one.
                   waiting: approval != null || question != null,

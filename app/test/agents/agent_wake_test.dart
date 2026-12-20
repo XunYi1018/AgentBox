@@ -1,0 +1,399 @@
+// Agent 零消耗自动唤醒、手动唤醒、休眠不重拉、并发 send 合并与 UI 胶囊测试。
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/agent_backend_state.dart';
+import 'package:dsh_app/state/agent_transcript_cache.dart';
+import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/ui/chat/agent/agent_wake_capsule.dart';
+import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../chat/support/harness.dart' show testTheme;
+
+class _WakeSocket extends StreamView<dynamic> implements WebSocket {
+  _WakeSocket(_FakeWakeServer host) : this._(host, StreamController<dynamic>());
+  _WakeSocket._(this.host, this.incoming) : super(incoming.stream);
+
+  final _FakeWakeServer host;
+  final StreamController<dynamic> incoming;
+
+  void push(Map<String, Object?> frame) {
+    if (!incoming.isClosed) incoming.add(jsonEncode(frame));
+  }
+
+  @override
+  void add(dynamic data) {
+    final req = jsonDecode(data as String) as Map<String, Object?>;
+    host.requests.add(req);
+    final op = req['op'];
+    if (op == 'link') {
+      push({
+        'id': req['id'],
+        'ok': false,
+        'error': {'code': 'unknown-op', 'message': 'no links'},
+      });
+      return;
+    }
+    final handler = host.handlers[op];
+    if (handler != null) {
+      handler(req, this);
+    } else {
+      push({'id': req['id'], 'ok': true, 'result': <String, Object?>{}});
+    }
+  }
+
+  @override
+  Future<void> close([int? code, String? reason]) async {
+    if (!incoming.isClosed) unawaited(incoming.close());
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeWakeServer {
+  final requests = <Map<String, Object?>>[];
+  final handlers = <String, void Function(Map<String, Object?> req, _WakeSocket socket)>{};
+  _WakeSocket? lastSocket;
+
+  DshClient client() => DshClient(_FakeWakeConn(this));
+}
+
+class _FakeWakeConn extends DshConnection {
+  _FakeWakeConn(this.server) : super(Uri.parse('http://127.0.0.1:9'));
+  final _FakeWakeServer server;
+
+  @override
+  Future<WebSocket> connectWebSocket(String path, {Duration? timeout}) async =>
+      server.lastSocket = _WakeSocket(server);
+}
+
+class _FixedChoice extends AgentBackendChoiceController {
+  _FixedChoice(this._backend);
+  final String _backend;
+  @override
+  String? build() => _backend;
+}
+
+class _FixedHost extends ActiveHostController {
+  _FixedHost(this._host);
+  final HostRef _host;
+  @override
+  HostRef build() => _host;
+}
+
+class _FakeWakeChat extends AgentChatController {
+  _FakeWakeChat(this._initial);
+  final AgentChatView _initial;
+  int wakeCalls = 0;
+
+  @override
+  AgentChatView build() => _initial;
+
+  @override
+  Future<bool> wake({bool silent = false}) async {
+    wakeCalls++;
+    return true;
+  }
+}
+
+Map<String, Object?> _attachment(
+  String backend,
+  String sessionId, {
+  String cwd = '/work',
+  List<Map<String, Object?>> events = const [],
+}) => {
+  'key': '$backend/$sessionId',
+  'backendId': backend,
+  'sessionId': sessionId,
+  'cwd': cwd,
+  'status': 'idle',
+  'capabilities': {
+    'permissions': true,
+    'models': {
+      'current': 'gemini-3-pro',
+      'options': [
+        {'id': 'gemini-3-pro', 'label': 'Gemini 3 Pro'},
+      ],
+    },
+  },
+  'events': events,
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    AgentAutoWakeController.resetCache();
+  });
+
+  test('AgentAutoWakeController defaults to true and persists changes', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(await readAgentAutoWake(), isTrue);
+
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    expect(container.read(agentAutoWakeProvider), isTrue);
+
+    await container.read(agentAutoWakeProvider.notifier).set(false);
+    expect(container.read(agentAutoWakeProvider), isFalse);
+    expect(await readAgentAutoWake(), isFalse);
+
+    await container.read(agentAutoWakeProvider.notifier).set(true);
+    expect(container.read(agentAutoWakeProvider), isTrue);
+    expect(await readAgentAutoWake(), isTrue);
+  });
+
+  test('auto-wake pre-warms a fresh new chat with 0 messages and does not remember until send', () async {
+    const host = HostRef.ssh('pc-wake-fresh');
+    final tempDir = await Directory.systemTemp.createTemp('agent_wake_fresh_');
+    addTearDown(() => tempDir.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+
+    final server = _FakeWakeServer();
+    server.handlers['open'] = (req, s) => s.push({
+      'id': req['id'],
+      'ok': true,
+      'result': _attachment('acp:agy', 's-prewarm'),
+    });
+    server.handlers['submit'] = (req, s) => s.push({'id': req['id'], 'ok': true, 'result': {'accepted': true}});
+
+    final client = server.client();
+    addTearDown(client.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _FixedHost(host)),
+        agentBackendChoiceProvider.overrideWith(() => _FixedChoice('acp:agy')),
+        agentTranscriptCacheProvider.overrideWithValue(AgentTranscriptCache(root: () async => tempDir)),
+        activeConnectionProvider.overrideWithValue(
+          AsyncData<HostConnection?>(
+            HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: 'pc-wake-fresh'),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final sub = container.listen(agentChatProvider, (_, _) {});
+    addTearDown(sub.close);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    final view = container.read(agentChatProvider);
+    expect(view.started, isTrue);
+    expect(view.sessionId, 's-prewarm');
+    expect(server.requests.where((r) => r['op'] == 'open'), hasLength(1));
+    expect((server.requests.singleWhere((r) => r['op'] == 'open')['target'] as Map)['kind'], 'create');
+    // 零消耗预热：绝不发任何 submit 消息。
+    expect(server.requests.where((r) => r['op'] == 'submit'), isEmpty);
+
+    // 空白预热会话在真正发消息前不写入 agent_session 持久化，防止留下空历史。
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('agent_session.ssh.pc-wake-fresh.acp:agy'), isNull);
+
+    // 真正发送第一条消息后立即持久化，且复用已预热的同一会话（不重复 open）。
+    expect(await container.read(agentChatProvider.notifier).send('hello world'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(server.requests.where((r) => r['op'] == 'open'), hasLength(1));
+    expect(server.requests.where((r) => r['op'] == 'submit'), hasLength(1));
+    expect(prefs.getString('agent_session.ssh.pc-wake-fresh.acp:agy'), contains('s-prewarm'));
+  });
+
+  test('auto-wake resumes an asleep historical chat automatically without sending hi', () async {
+    const host = HostRef.ssh('pc-wake-hist');
+    final tempDir = await Directory.systemTemp.createTemp('agent_wake_hist_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    SharedPreferences.setMockInitialValues({
+      'agent_session.ssh.pc-wake-hist.acp:mcode': jsonEncode({
+        'sessionId': 's-hist',
+        'cwd': '/work',
+        'title': 'Old Task',
+      }),
+    });
+
+    final cache = AgentTranscriptCache(root: () async => tempDir);
+    cache.write('ssh.pc-wake-hist', 'acp:mcode/s-hist', [
+      {'type': 'user.message', 'id': 'u1', 'seq': 1, 'time': 1, 'source': 'user', 'text': 'prev', 'blocks': <Object?>[]},
+    ]);
+
+    final server = _FakeWakeServer();
+    server.handlers['attach'] = (req, s) => s.push({
+      'id': req['id'],
+      'ok': false,
+      'error': {'code': 'not-live', 'message': 'session closed'},
+    });
+    server.handlers['open'] = (req, s) => s.push({
+      'id': req['id'],
+      'ok': true,
+      'result': _attachment(
+        'acp:mcode',
+        's-hist',
+        events: [
+          {'type': 'user.message', 'id': 'u1', 'seq': 1, 'time': 1, 'source': 'user', 'text': 'prev', 'blocks': <Object?>[]},
+        ],
+      ),
+    });
+
+    final client = server.client();
+    addTearDown(client.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _FixedHost(host)),
+        agentBackendChoiceProvider.overrideWith(() => _FixedChoice('acp:mcode')),
+        agentTranscriptCacheProvider.overrideWithValue(cache),
+        activeConnectionProvider.overrideWithValue(
+          AsyncData<HostConnection?>(
+            HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: 'pc-wake-hist'),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final sub = container.listen(agentChatProvider, (_, _) {});
+    addTearDown(sub.close);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    final view = container.read(agentChatProvider);
+    expect(view.started, isTrue);
+    expect(view.asleep, isFalse);
+    expect(view.sessionId, 's-hist');
+    final openReq = server.requests.singleWhere((r) => r['op'] == 'open');
+    expect((openReq['target'] as Map)['kind'], 'resume');
+    expect(server.requests.where((r) => r['op'] == 'submit'), isEmpty);
+
+    // 当服务端主动关闭（手动休眠）后，不陷入自动重拉循环，保持休眠并可手动唤醒。
+    server.lastSocket!.push({'op': 'closed', 'key': 'acp:mcode/s-hist'});
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(container.read(agentChatProvider).asleep, isTrue);
+    expect(server.requests.where((r) => r['op'] == 'open'), hasLength(1));
+
+    // 用户手动点击「唤醒」后立即恢复。
+    expect(await container.read(agentChatProvider.notifier).wake(), isTrue);
+    expect(container.read(agentChatProvider).started, isTrue);
+    expect(server.requests.where((r) => r['op'] == 'open'), hasLength(2));
+  });
+
+  test('manual wake works on fresh chat when auto-wake is disabled and coalesces concurrent send', () async {
+    const host = HostRef.ssh('pc-wake-manual');
+    final tempDir = await Directory.systemTemp.createTemp('agent_wake_manual_');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    SharedPreferences.setMockInitialValues({agentAutoWakePrefsKey: false});
+
+    final openGate = Completer<void>();
+    final server = _FakeWakeServer();
+    server.handlers['open'] = (req, s) {
+      unawaited(
+        openGate.future.then((_) {
+          s.push({'id': req['id'], 'ok': true, 'result': _attachment('acp:pi', 's-coalesce')});
+        }),
+      );
+    };
+    server.handlers['submit'] = (req, s) => s.push({'id': req['id'], 'ok': true, 'result': {'accepted': true}});
+
+    final client = server.client();
+    addTearDown(client.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _FixedHost(host)),
+        agentBackendChoiceProvider.overrideWith(() => _FixedChoice('acp:pi')),
+        agentTranscriptCacheProvider.overrideWithValue(AgentTranscriptCache(root: () async => tempDir)),
+        activeConnectionProvider.overrideWithValue(
+          AsyncData<HostConnection?>(
+            HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: 'pc-wake-manual'),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final sub = container.listen(agentChatProvider, (_, _) {});
+    addTearDown(sub.close);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    // 关闭自动唤醒时保持冷态，不提前建会话。
+    expect(container.read(agentChatProvider).started, isFalse);
+    expect(server.requests.where((r) => r['op'] == 'open'), isEmpty);
+
+    // 手动触发唤醒期间同时发起 send()：二者合并复用同一个 open 请求。
+    final notifier = container.read(agentChatProvider.notifier);
+    final wakeFuture = notifier.wake();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    final sendFuture = notifier.send('run now');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    openGate.complete();
+
+    expect(await wakeFuture, isTrue);
+    expect(await sendFuture, isTrue);
+    expect(server.requests.where((r) => r['op'] == 'open'), hasLength(1));
+    expect(server.requests.where((r) => r['op'] == 'submit'), hasLength(1));
+  });
+
+  testWidgets('AgentWakeCapsule renders cold/asleep/waking states and hides when started', (tester) async {
+    final cold = AgentChatView(backendId: 'acp:agy', connected: true);
+    final fake = _FakeWakeChat(cold);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [agentChatProvider.overrideWith(() => fake)],
+        child: MaterialApp(
+          theme: testTheme(Brightness.light),
+          locale: AppLocale.zhCN,
+          supportedLocales: AppLocale.supported,
+          localizationsDelegates: const [L10n.delegate, ...GlobalMaterialLocalizations.delegates],
+          home: Scaffold(
+            body: Center(child: AgentWakeCapsule(view: cold, label: 'Antigravity')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('agent-wake-capsule')), findsOneWidget);
+    expect(find.text('唤醒 Antigravity'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('agent-wake-capsule')));
+    await tester.pump();
+    expect(fake.wakeCalls, 1);
+
+    // 已就绪状态自动隐藏胶囊。
+    final awake = AgentChatView(
+      backendId: 'acp:agy',
+      connected: true,
+      session: const AgentLiveSession(
+        key: 'acp:agy/s1',
+        backendId: 'acp:agy',
+        sessionId: 's1',
+        cwd: '/work',
+        status: 'idle',
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [agentChatProvider.overrideWith(() => fake)],
+        child: MaterialApp(
+          theme: testTheme(Brightness.light),
+          locale: AppLocale.zhCN,
+          supportedLocales: AppLocale.supported,
+          localizationsDelegates: const [L10n.delegate, ...GlobalMaterialLocalizations.delegates],
+          home: Scaffold(
+            body: Center(child: AgentWakeCapsule(view: awake, label: 'Antigravity')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('agent-wake-capsule')), findsNothing);
+  });
+}

@@ -19,6 +19,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/agent_backend_state.dart' show agentAutoWakeProvider;
 import '../../state/agent_live_state.dart';
 import '../../state/session_search.dart' show folderLabel;
 import '../chat/agent/agent_mark.dart';
@@ -175,7 +176,7 @@ class AgentHostLimitsCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final settings = ref.watch(agentHostSettingsProvider).value;
-    if (settings == null) return const SizedBox.shrink();
+    final autoWake = ref.watch(agentAutoWakeProvider);
     final messenger = ScaffoldMessenger.maybeOf(context);
     String idle(int minutes) => minutes == 0 ? l10n.agentLimitsIdleNow : l10n.agentLimitsIdleMinutes(minutes);
 
@@ -183,6 +184,11 @@ class AgentHostLimitsCard extends ConsumerWidget {
       Feel.tick();
       final failure = await setAgentHostSettings(ref, idleMinutes: idleMinutes, maxLive: maxLive);
       if (failure != null) messenger?.showSnackBar(SnackBar(content: Text(l10n.agentLimitsFailed(failure))));
+    }
+
+    void toggleAutoWake(bool next) {
+      Feel.tick();
+      unawaited(ref.read(agentAutoWakeProvider.notifier).set(next));
     }
 
     return Padding(
@@ -194,36 +200,51 @@ class AgentHostLimitsCard extends ConsumerWidget {
             title: l10n.agentLimitsTitle,
             children: [
               ListPageRow(
-                icon: AppIcons.time,
-                title: l10n.agentLimitsIdle,
-                value: idle(settings.idleMinutes),
-                onTap: () async {
-                  final picked = await showChoiceSheet<int>(
-                    context,
-                    title: l10n.agentLimitsIdle,
-                    selected: settings.idleMinutes,
-                    choices: [for (final m in AgentHostSettings.idleChoices) Choice(m, idle(m))],
-                  );
-                  if (picked != null && picked != settings.idleMinutes) await set(idleMinutes: picked);
-                },
+                key: const ValueKey('agent-auto-wake-row'),
+                icon: AppIcons.running,
+                title: '自动唤醒当前 Agent',
+                subtitle: '进入或切回对话时后台零消耗预热，免发「hi」即刻可用',
+                subtitleMaxLines: 2,
+                trailing: Switch.adaptive(
+                  key: const ValueKey('agent-auto-wake-switch'),
+                  value: autoWake,
+                  onChanged: toggleAutoWake,
+                ),
+                onTap: () => toggleAutoWake(!autoWake),
               ),
-              ListPageRow(
-                icon: AppIcons.modes,
-                title: l10n.agentLimitsMax,
-                value: '${settings.maxLive}',
-                onTap: () async {
-                  final picked = await showChoiceSheet<int>(
-                    context,
-                    title: l10n.agentLimitsMax,
-                    selected: settings.maxLive,
-                    choices: [for (var n = 1; n <= 8; n++) Choice(n, '$n')],
-                  );
-                  if (picked != null && picked != settings.maxLive) await set(maxLive: picked);
-                },
-              ),
+              if (settings != null)
+                ListPageRow(
+                  icon: AppIcons.time,
+                  title: l10n.agentLimitsIdle,
+                  value: idle(settings.idleMinutes),
+                  onTap: () async {
+                    final picked = await showChoiceSheet<int>(
+                      context,
+                      title: l10n.agentLimitsIdle,
+                      selected: settings.idleMinutes,
+                      choices: [for (final m in AgentHostSettings.idleChoices) Choice(m, idle(m))],
+                    );
+                    if (picked != null && picked != settings.idleMinutes) await set(idleMinutes: picked);
+                  },
+                ),
+              if (settings != null)
+                ListPageRow(
+                  icon: AppIcons.modes,
+                  title: l10n.agentLimitsMax,
+                  value: '${settings.maxLive}',
+                  onTap: () async {
+                    final picked = await showChoiceSheet<int>(
+                      context,
+                      title: l10n.agentLimitsMax,
+                      selected: settings.maxLive,
+                      choices: [for (var n = 1; n <= 8; n++) Choice(n, '$n')],
+                    );
+                    if (picked != null && picked != settings.maxLive) await set(maxLive: picked);
+                  },
+                ),
             ],
           ),
-          FeatureNote(l10n.agentLimitsNote),
+          if (settings != null) FeatureNote(l10n.agentLimitsNote),
         ],
       ),
     );

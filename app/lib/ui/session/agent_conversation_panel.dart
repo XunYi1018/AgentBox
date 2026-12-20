@@ -785,6 +785,21 @@ class _Basics extends ConsumerWidget {
                 title: l10n.agentHandoffTitle,
                 onTap: onHandOff,
               ),
+            // 未唤醒/已休眠时提供一键零消耗唤醒入口；运行中则提供结束会话。
+            if (view.session == null && view.connected)
+              setting(
+                key: const ValueKey('agent-overview-wake'),
+                icon: AppIcons.running,
+                title: view.opening ? l10n.agentWaking : (view.asleep ? '唤醒当前会话' : '唤醒当前 Agent'),
+                value: view.opening ? null : '零消耗预热',
+                onTap: view.opening
+                    ? null
+                    : () {
+                        Feel.tick();
+                        unawaited(ref.read(agentChatProvider.notifier).wake());
+                        ConversationPanelClose.of(context);
+                      },
+              ),
             // Its process on the Host stops; what was said stays.
             if (view.session case final session?)
               setting(
