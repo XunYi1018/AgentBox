@@ -17,7 +17,15 @@ ToolKind toolKindOf(ToolChatItem tool) {
   switch (tool.name) {
     case 'bash' || 'pwsh':
       return ToolKind.command;
-    case 'write' || 'edit':
+    case 'write' ||
+        'edit' ||
+        'write_file' ||
+        'write_to_file' ||
+        'edit_file' ||
+        'create_file' ||
+        'replace_file_content' ||
+        'multi_replace_file_content' ||
+        'apply_patch':
       return ToolKind.edit;
     case 'str_replace_editor':
       return _cachedView(tool).arg('command') == 'view' ? ToolKind.read : ToolKind.edit;
@@ -32,6 +40,10 @@ ToolKind toolKindOf(ToolChatItem tool) {
     case 'todo_write':
       return ToolKind.todo;
     default:
+      final meta = tool.meta;
+      if (meta is Map && meta['diffs'] is List && (meta['diffs'] as List).isNotEmpty) {
+        return ToolKind.edit;
+      }
       return ToolKind.other;
   }
 }
@@ -496,6 +508,11 @@ List<TurnChanges> turnChanges(List<ChatItem> items, {bool running = false}) {
   if (after != null) {
     final lines = _wholeWrites[view] ??= _WholeWriteLines.of(view, after());
     return (created: created, hunks: [DiffHunk(lines: lines, edit: 0, newStart: created ? 1 : null)], tracked: true);
+  }
+  // 部分 ACP Agent（如 Antigravity / DSH ACP）在完成写/改工具后可能不回传全文或内联 diff，
+  // 只要已确认成功且携带路径，仍记入「改动文件」列表（0 增删行）而非漏计。
+  if (view.path != null && view.path!.trim().isNotEmpty) {
+    return (created: created, hunks: const [], tracked: false);
   }
   return null;
 }

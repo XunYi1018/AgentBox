@@ -87,6 +87,62 @@ final agentAutoWakeProvider = NotifierProvider<AgentAutoWakeController, bool>(
   AgentAutoWakeController.new,
 );
 
+/// Default send behavior while an external Agent turn is running
+/// (`steer` = 插话，默认；`queue` = 排队；`interrupt` = 停下先处理).
+const agentBusySendModePrefsKey = 'agent_busy_send_mode.v1';
+
+class AgentBusySendModeController extends Notifier<SendMode> {
+  static SendMode? _cached;
+  int _seq = 0;
+
+  @visibleForTesting
+  static void resetCache() => _cached = null;
+
+  static SendMode _parse(String? raw) => switch (raw) {
+    'queue' => SendMode.queue,
+    'interrupt' => SendMode.interrupt,
+    _ => SendMode.steer,
+  };
+
+  @override
+  SendMode build() {
+    final seq = ++_seq;
+    final initial = _cached ?? SendMode.steer;
+    unawaited(_load(seq));
+    return initial;
+  }
+
+  Future<void> _load(int seq) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final stored = _parse(prefs.getString(agentBusySendModePrefsKey));
+      _cached = stored;
+      if (ref.mounted && _seq == seq && state != stored) {
+        state = stored;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> set(SendMode mode) async {
+    final clean = switch (mode) {
+      SendMode.queue => SendMode.queue,
+      SendMode.interrupt => SendMode.interrupt,
+      _ => SendMode.steer,
+    };
+    ++_seq;
+    _cached = clean;
+    state = clean;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(agentBusySendModePrefsKey, clean.name);
+    } catch (_) {}
+  }
+}
+
+final agentBusySendModeProvider = NotifierProvider<AgentBusySendModeController, SendMode>(
+  AgentBusySendModeController.new,
+);
+
 /// Sentinel stored in `startup_agent.<kind>.<id>` to always launch into native DSH.
 const dshStartupAgentId = 'dsh';
 
@@ -492,13 +548,18 @@ class AgentChatView {
   bool get isBypassMode => agentModeIsBypass(mode);
   bool get syntheticBypass => isBypassMode && (transcript.syntheticBypass || capabilities.syntheticBypass);
 
-  /// Told at its next step while a turn runs: Claude and Codex. An ACP agent
-  /// runs one prompt at a time.
-  bool get steersWhileRunning => !backendId.startsWith('acp:');
+  /// True when the backend officially accepts mid-turn steering without
+  /// waiting for the current turn to end (Claude, Codex, MiniMax Code, Pi).
+  /// Antigravity (`acp:agy`) strictly stays false (zero intrusion).
+  bool get nativeSteersWhileRunning => capabilities.steer || !backendId.startsWith('acp:');
 
   /// A message sent while a turn runs waits for it: in the agent's own queue,
   /// or in the Host's for an ACP agent (an older Host keeps none).
-  bool get queuesWhileRunning => steersWhileRunning || capabilities.queues;
+  bool get queuesWhileRunning => nativeSteersWhileRunning || capabilities.queues;
+
+  /// True whenever mid-turn 「插话」 is available: native mid-turn steer when
+  /// supported, otherwise non-intrusive Host priority interjection queue.
+  bool get steersWhileRunning => nativeSteersWhileRunning || queuesWhileRunning;
 
   double? get contextFraction {
     final used = transcript.contextUsed;
@@ -1517,13 +1578,11 @@ class AgentChatController extends Notifier<AgentChatView> {
         key,
         withUploadedFiles(trimmed, files),
         clientMessageId: id,
-        // The Host runs an ACP agent's follow-up at once when nothing is in its
-        // way, so a turn that began meanwhile cannot refuse it.
-        placement: !state.steersWhileRunning && state.capabilities.queues
-            ? 'followup'
-            : running
-            ? (steer ? 'steer' : 'followup')
-            : 'turn',
+        // 运行中允许全部 Agent 走「插话」(`steer`)：原生支持者直达官方 steer RPC，
+        // 标准 ACP（如 Antigravity / DSH）则无侵入进入 Host 优先插队队列。
+        placement: running
+            ? (steer && state.steersWhileRunning ? 'steer' : 'followup')
+            : (!state.nativeSteersWhileRunning && state.capabilities.queues ? 'followup' : 'turn'),
         images: pictures,
       );
       AgentSubmitReceipt receipt;
@@ -1623,6 +1682,18 @@ class AgentChatController extends Notifier<AgentChatView> {
     if (key == null) return;
     state = _view(stopping: true);
     await _guard(() => _channel!.cancel(key, turn: _turn));
+  }
+
+  /// Removes an unsent queued or interjected message before it dispatches.
+  Future<bool> cancelQueued(String clientMessageId) async {
+    final key = state.session?.key;
+    final channel = _channel;
+    if (key == null || channel == null) return false;
+    try {
+      return await channel.dequeue(key, clientMessageId);
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Stops the running turn, then starts a new one with [text] once it has

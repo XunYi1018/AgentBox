@@ -35,12 +35,15 @@ import '../../common/expand_reveal.dart';
 import '../../common/segmented_pill.dart';
 import '../../common/sheet_title_bar.dart';
 import '../../common/smooth_size.dart';
+import '../../ecosystem/agent_usage_ledger_card.dart';
 import '../../features/feature_format.dart' show formatWhen;
 import '../../providers/provider_widgets.dart' show FormSmallButton;
 import '../../remote/agent_context_tuning_sheet.dart';
 import '../../settings/settings_widgets.dart' show InfoRow, SettingsTile;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
+import '../run_info.dart' show speedFigure, tracesTokensPerSecond;
+import '../turn_summary.dart' show sessionChangesOf;
 import '../usage_sheet.dart' show UsageBar, UsageFigure, contextTone, formatContextWindow, formatPercent, formatTokens;
 
 /// A rate-limit window's name: 「5 小时」「7 天 · Opus」; unknown ones as sent.
@@ -170,6 +173,11 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
     final view = ref.watch(agentChatProvider);
     final transcript = view.transcript;
     final compacting = transcript.compacting != null;
+    final turns = view.turns;
+    final usage = turns.expand((t) => t.spans).fold(TraceUsage.zero, (sum, s) => sum.add(s.usage));
+    final steps = turns.fold(0, (sum, t) => sum + t.steps);
+    final files = sessionChangesOf(view.items.whereType<ToolChatItem>()).length;
+    final speed = speedFigure(tracesTokensPerSecond(turns) ?? transcript.liveTokensPerSecond);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -252,6 +260,23 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
               ),
           ],
         ),
+        const SizedBox(height: 16),
+        SheetSectionLabel(l10n.activityUsageChat, inset: widget.inset),
+        SheetGroup(
+          margin: _margin,
+          children: [
+            _SessionTokenCard(
+              usage: usage,
+              turns: turns.length,
+              steps: steps,
+              files: files,
+              speed: speed,
+              cost: transcript.cost,
+              hasExact: transcript.hasExactUsage,
+              hasEstimated: transcript.hasEstimatedUsage,
+            ),
+          ],
+        ),
         if (transcript.rateLimits.isNotEmpty) ...[
           const SizedBox(height: 16),
           SheetSectionLabel(l10n.agentControlLimits, inset: widget.inset),
@@ -260,13 +285,8 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
             children: [for (final window in transcript.rateLimits) _LimitRow(window: window)],
           ),
         ],
-        if (transcript.cost case final cost?) ...[
-          const SizedBox(height: 16),
-          SheetGroup(
-            margin: _margin,
-            children: [InfoRow(label: l10n.agentControlCost, value: agentMoney(cost))],
-          ),
-        ],
+        const SizedBox(height: 16),
+        AgentUsageLedgerCard(inset: widget.inset),
       ],
     );
   }
@@ -470,6 +490,103 @@ class _ContextDetailState extends State<_ContextDetail> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 本对话 Token 与速度统计卡片（对齐 DSH `_TokenSection` 视觉风格）。
+class _SessionTokenCard extends StatelessWidget {
+  const _SessionTokenCard({
+    required this.usage,
+    required this.turns,
+    required this.steps,
+    required this.files,
+    required this.speed,
+    required this.cost,
+    required this.hasExact,
+    required this.hasEstimated,
+  });
+
+  final TraceUsage usage;
+  final int turns;
+  final int steps;
+  final int files;
+  final String? speed;
+  final ({double amount, String currency})? cost;
+  final bool hasExact;
+  final bool hasEstimated;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final dsh = DshColors.of(context);
+    if (usage.isEmpty && turns == 0 && speed == null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Text(
+          l10n.activityUsageWaiting,
+          style: theme.textTheme.bodyMedium?.copyWith(color: dsh.textTertiary),
+        ),
+      );
+    }
+    final hit = usage.cacheHitRate;
+    final notes = [
+      if (turns > 0) l10n.activityUsageTurns(turns),
+      if (steps > 0) '$steps 步',
+      if (files > 0) '改动 $files 个文件',
+      if (usage.reasoning > 0) '思考 ${formatTokens(usage.reasoning)}',
+      if (usage.cacheWrite > 0) l10n.activityUsageCacheWriteTokens(formatTokens(usage.cacheWrite)),
+      if (cost case final c?) '${l10n.agentControlCost} ${agentMoney(c)}',
+      if (hasEstimated && !hasExact)
+        '本地校准估算（服务端未上报 Token 明细）'
+      else if (hasEstimated)
+        '含部分本地校准估算'
+      else if (!usage.isEmpty)
+        l10n.activityUsageInputIncludesCache,
+    ];
+    Widget stat(String label, String value) => Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: UsageFigure(
+              value,
+              style: theme.textTheme.titleLarge!.copyWith(fontSize: 20, height: 1.3, fontWeight: FontWeight.w500),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+          ),
+        ],
+      ),
+    );
+    return Padding(
+      key: const ValueKey('agent-session-usage-card'),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              stat(l10n.activityUsageCumulativeInput, formatTokens(usage.input)),
+              stat(l10n.activityOutput, formatTokens(usage.output)),
+              stat(l10n.activityCacheHit, hit == null ? '—' : formatPercent(hit)),
+              stat(l10n.hubSessionTokenSpeed, speed ?? '—'),
+            ],
+          ),
+          if (notes.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(notes.join(' · '), style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary)),
+          ],
+        ],
+      ),
     );
   }
 }

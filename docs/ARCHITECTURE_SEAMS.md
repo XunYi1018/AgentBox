@@ -25,7 +25,8 @@ flowchart TB
       M5["agentbox-workspaces.js (独立工作区注册表 + 目录浏览 Typert RPC)"]
       M6["agentbox-context.js (多 Agent 上下文窗口归一化与 DSH/Pi 模型容量调节)"]
       M7["agentbox-multimodal.js (ACP 音频 / PDF / 视频 / 原图多模态直通)"]
-      M8["agents/hub.js + vendor/* (上游 ACP/Native 会话引擎 — 保持上游结构)"]
+      M8["agentbox-telemetry.js (无侵入被动遥测 / 官方插话适配 / 跨 Agent 用量账本)"]
+      M9["agents/hub.js + vendor/* (上游 ACP/Native 会话引擎 — 保持上游结构)"]
     end
     subgraph UserSpace["用户永久数据层 (/root & /usr/local — 升级永不覆盖)"]
       U1["/usr/local/bin/{agy,mcode,dsh,pi,...} + agy.old"]
@@ -49,6 +50,7 @@ flowchart TB
   M1 --> M6
   M1 --> M7
   M1 --> M8
+  M1 --> M9
 ```
 
 ---
@@ -60,12 +62,12 @@ flowchart TB
 | 上游文件 | AgentBox 挂载点 | 作用 |
 |---|---|---|
 | `runtime/agent-host/lib/server.js` | `runAgentBoxMigrations(dataRoot, ...)`（1 行）、`workspaceRoutes.handle(...)`（1 行）、`opsRoutes.handle(...)`（1 行）、`ecosystemRoutes.handle(...)`（1 行）、`opsRoutes.dispose()`（1 行） | 启动迁移守卫、独立工作区/目录浏览 RPC、运维增强路由、生态管理路由、退出清理 |
-| `runtime/agent-host/lib/agents/hub.js` | `normalizeContextBatch` / `normalizeContextUsageSummary` / `contextEnvOverridesFor` / `ensureDshAcpDefaults` / `setContextWindow` / `modalities` | Antigravity 上限归一化、DSH 默认视觉修复、多 Agent 上下文长度调节与多模态摘要透传 |
-| `runtime/agent-host/lib/vendor/agent-backends/agent-backends.mjs` | `buildUploadedMultimodalBlocks` / `summarizeModalities`（3 行钩子） | 为支持 `audio` / `embeddedContext` 的 ACP Agent（如 Gemini）直通音频/PDF/视频原生块 |
+| `runtime/agent-host/lib/agents/hub.js` | `normalizeContextBatch` / `normalizeContextUsageSummary` / `contextEnvOverridesFor` / `ensureDshAcpDefaults` / `setContextWindow` / `modalities` / `AgentBoxUsageLedger` / `dequeue` / 优先插话队列 | Antigravity 上限归一化、DSH 默认视觉修复、多 Agent 上下文长度调节、多模态透传、无侵入插话优先队列与跨 Agent 用量入账 |
+| `runtime/agent-host/lib/vendor/agent-backends/agent-backends.mjs` | `buildUploadedMultimodalBlocks` / `summarizeModalities` / `agentbox-telemetry.js` 被动钩子（`inferAcpToolKind`、`enrichAcpToolInput`、`extractAcpFallbackDiffs`、`canNativeAcpSteer`、`sendNativeAcpSteer`） | 多模态原生块直通、被动步骤/改动文件/解码时长提取、MiniMax Code/Pi 官方插话（严格排除 Antigravity 零侵入） |
 | `runtime/agent-host/lib/agents/agent-install.js` | `installAgy()` 覆盖前复制 `/usr/local/bin/agy` → `agy.old` | 升级失败一键回滚保护 |
 | `packages/dsh_client/lib/dsh_client.dart` | `export 'src/ecosystem_api.dart';`、`export 'src/agentbox_ops_api.dart';` | 导出 AgentBox 客户端 API |
 | `app/lib/runtime/runtime_bridge.dart` & `runtime_state.dart` | Root 模式 / 宿主桥 / 宿主安全审计 / 容器脱敏导出 MethodChannel 封装 | Flutter ↔ Kotlin 原生能力桥 |
-| `app/lib/ui/remote/agents_page.dart` | 顶部卡片内 1 行 `ListPageRow` 调用 `showCliUpdateCenterSheet` | CLI 版本与锁版更新中心入口 |
+| `app/lib/ui/remote/agents_page.dart` | 顶部卡片内 2 行 `ListPageRow` 调用 `showCliUpdateCenterSheet` 与 `showAgentUsageLedgerSheet` | CLI 版本锁版更新中心与全 Agent 用量统计入口 |
 | `app/android/.../runtime/RuntimeInstaller.kt` | `schema == 3` 热更新分支 + 多 Agent `ResetKeep` 路径表 | 保证升级与重置均不丢失用户容器及 4 个 Agent 数据 |
 | `app/android/.../runtime/RuntimeController.kt` & `RuntimePlugin.kt` | `RootChrootLaunch`、`HostExecBridge`、宿主安全护栏/审计、容器导入导出与特权一键授权 MethodChannel | 原生 Root 引擎与安全能力入口 |
 | `app/lib/update/update_config.dart` & `release.dart` & `app_info.dart` | 指向 `XunYi1018/AgentBox` GitHub Releases | 应用内自更新源隔离（不误拉上游 dsh-Go 包） |

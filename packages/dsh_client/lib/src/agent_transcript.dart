@@ -244,6 +244,15 @@ class AgentTranscript {
   /// Claude reports the session's running total; others leave it null.
   ({double amount, String currency})? cost;
 
+  /// Whether this session observed exact provider-reported usage and/or
+  /// honest local calibrated estimates when an ACP server omitted `usage`.
+  bool hasExactUsage = false;
+  bool hasEstimatedUsage = false;
+
+  /// Live streaming decoding speed (tokens/s) of an in-flight model attempt
+  /// before its settled `usage` arrives, or null when not measurable.
+  double? get liveTokensPerSecond => _open?.liveStreamingSpeed();
+
   /// Bumped when the command list changed: the screen reads it again.
   int commandsRevision = 0;
 
@@ -314,6 +323,8 @@ class AgentTranscript {
     goal = null;
     rateLimits = const [];
     cost = null;
+    hasExactUsage = false;
+    hasEstimatedUsage = false;
     commandsRevision = 0;
     apply(events);
     _toasts.clear();
@@ -472,7 +483,9 @@ class AgentTranscript {
           ...items,
         ];
       case 'assistant.attempt.start':
-        _draft(asString(event['attemptId']) ?? '');
+        final attemptId = asString(event['attemptId']) ?? '';
+        _draft(attemptId);
+        _turnOf(event)?.attemptStart(attemptId, seq: ++_cursor, time: _time(event), model: model);
       case 'assistant.delta':
         _delta(event);
       case 'assistant.message':
@@ -483,13 +496,19 @@ class AgentTranscript {
         if (row != null && event['outcome'] != 'committed' && (_items[row] as AssistantChatItem?)?.streaming == true) {
           _remove(row);
           _attemptRow.remove(attempt);
+          _turnOf(event)?.attemptDrop(attempt);
         }
       case 'usage':
-        _turnOf(event)?.span(
+        final usage = _usage(event['usage']);
+        _noteUsageOrigin(event['usage']);
+        _turnOf(event)?.attachUsage(
           seq: _at(event['seq']),
           time: _time(event),
-          usage: _usage(event['usage']),
+          usage: usage,
+          firstToken: asEpochMs(event['firstTokenTime']),
+          lastToken: asEpochMs(event['lastTokenTime']),
           model: asString(event['model']) ?? model,
+          turnLevel: event['step'] == null,
         );
       case 'tool.call':
         _toolCall(event);
@@ -650,8 +669,17 @@ class AgentTranscript {
     final amount = asNum(cost?['amount']);
     if (amount != null) this.cost = (amount: amount.toDouble(), currency: asString(cost!['currency']) ?? 'USD');
     final usage = _usage(event['usage']);
-    if (turn != null && usage != null && !turn.spans.any((s) => s.kind == TraceKind.model)) {
-      turn.span(seq: _cursor, time: _time(event), usage: usage, model: model);
+    _noteUsageOrigin(event['usage']);
+    if (turn != null && usage != null) {
+      turn.attachUsage(
+        seq: _cursor,
+        time: _time(event),
+        usage: usage,
+        firstToken: asEpochMs(event['firstTokenTime']),
+        lastToken: asEpochMs(event['lastTokenTime']),
+        model: model,
+        turnLevel: true,
+      );
     }
     switch (kind) {
       case 'error':
@@ -727,10 +755,19 @@ class AgentTranscript {
       return;
     }
     if (kind != 'text' && kind != 'reasoning') return;
-    final key = _draft(asString(event['attemptId']) ?? '');
+    final attemptId = asString(event['attemptId']) ?? '';
+    final key = _draft(attemptId);
     final item = _items[key]! as AssistantChatItem;
     if (!item.streaming) return;
     final text = asString(delta['text']) ?? '';
+    _turnOf(event)?.attemptDelta(
+      attemptId,
+      seq: _cursor,
+      time: _time(event),
+      text: text,
+      reasoning: kind == 'reasoning',
+      model: model,
+    );
     _put(
       key,
       _assistant(
@@ -750,16 +787,20 @@ class AgentTranscript {
     final previous = _items[key] as AssistantChatItem?;
     final replace = event['canonical'] != false || previous == null || previous.text.isEmpty;
     final usage = _usage(event['usage']);
+    _noteUsageOrigin(event['usage']);
     final model = asString(event['model']);
+    final finalText = replace ? join('text') : previous.text;
+    final finalReasoning = replace ? join('reasoning') : previous.reasoning;
+    final time = _time(event);
     _put(
       key,
       AssistantChatItem(
         id: 'a$seq',
         rowKey: key,
         seq: seq,
-        time: _time(event),
-        text: replace ? join('text') : previous.text,
-        reasoning: replace ? join('reasoning') : previous.reasoning,
+        time: time,
+        text: finalText,
+        reasoning: finalReasoning,
         interrupted: event['interrupted'] == true,
         usage: usage,
         // A message that names no model (ACP) was written by the session's.
@@ -768,7 +809,18 @@ class AgentTranscript {
     );
     final images = [for (final image in asListOrEmpty(event['images'])) ?AgentImage.fromJson(image)];
     if (images.isNotEmpty) _images[key] = images;
-    if (usage != null) _turnOf(event)?.span(seq: seq, time: _time(event), usage: usage, model: model ?? this.model);
+    _turnOf(event)?.attemptCommit(
+      attempt,
+      seq: seq,
+      time: time,
+      firstToken: asEpochMs(event['firstTokenTime']),
+      lastToken: asEpochMs(event['lastTokenTime']),
+      usage: usage,
+      model: model ?? this.model,
+      hasText: finalText.trim().isNotEmpty,
+      hasReasoning: finalReasoning.trim().isNotEmpty,
+      interrupted: event['interrupted'] == true,
+    );
   }
 
   // ── tools ─────────────────────────────────────────────────────────────────
@@ -866,6 +918,10 @@ class AgentTranscript {
     final raw = asString(failed ? event['errorText'] : event['text']) ?? asString(event['text']) ?? '';
     final meta = <String, Object?>{};
     final diffs = _diffs(view?['card'] == 'diff' ? view!['diffs'] : asMap(event['structured'])?['diffs']);
+    final diffPath = diffs.map((d) => d.path).firstWhere((p) => p.isNotEmpty, orElse: () => '');
+    if (diffPath.isNotEmpty) meta['filePath'] = diffPath;
+    final viewPath = asString(view?['filePath']) ?? asString(view?['path']);
+    if (meta['filePath'] == null && viewPath != null && viewPath.isNotEmpty) meta['filePath'] = viewPath;
     // An edit's own old/new strings are the snippet DSH shows; a whole-file
     // result diff would draw the entire file.
     if (diffs.isNotEmpty && !(tool.name == 'edit' && _hasSnippet(tool.arguments))) {
@@ -1007,14 +1063,25 @@ class AgentTranscript {
 
   // ── helpers ───────────────────────────────────────────────────────────────
 
+  void _noteUsageOrigin(Object? json) {
+    final map = asMap(json);
+    if (map == null || map.isEmpty) return;
+    if (map['estimated'] == true) {
+      hasEstimatedUsage = true;
+    } else {
+      hasExactUsage = true;
+    }
+  }
+
   static TokenUsage? _usage(Object? json) {
     final map = asMap(json);
     if (map == null || map.isEmpty) return null;
     return TokenUsage(
-      inputTokens: asInt(map['input']) ?? 0,
-      outputTokens: asInt(map['output']) ?? 0,
-      cacheReadTokens: asInt(map['cacheRead']),
-      cacheWriteTokens: asInt(map['cacheWrite']),
+      inputTokens: asInt(map['input']) ?? asInt(map['inputTokens']) ?? 0,
+      outputTokens: asInt(map['output']) ?? asInt(map['outputTokens']) ?? 0,
+      cacheReadTokens: asInt(map['cacheRead']) ?? asInt(map['cachedReadTokens']),
+      cacheWriteTokens: asInt(map['cacheWrite']) ?? asInt(map['cachedWriteTokens']),
+      reasoningTokens: asInt(map['reasoning']) ?? asInt(map['thoughtTokens']) ?? asInt(map['reasoningTokens']),
     );
   }
 
@@ -1177,6 +1244,13 @@ class AgentTranscript {
     final title = asString(view?['title']);
     final display = asString(view?['displayKey']) ?? '';
     String? first(List<String> keys) => keys.map((k) => asString(args[k])).nonNulls.firstOrNull;
+    String? pathArg() {
+      final raw = first(['file_path', 'path', 'TargetFile', 'AbsolutePath', 'filePath', 'target_file', 'uri']) ??
+          asString(view?['filePath']) ??
+          _diffFirstPath(view);
+      if (raw == null || raw.isEmpty) return null;
+      return raw.startsWith('file://') ? raw.substring(7) : raw;
+    }
     _Normal to(String name, Map<String, Object?> args, {Map<String, Object?>? meta}) => _Normal(name, {
       for (final entry in args.entries)
         if (entry.value != null) entry.key: entry.value,
@@ -1189,35 +1263,50 @@ class AgentTranscript {
       return _Normal(tool == 'peers' ? tool : 'peers_$tool', args, null);
     }
     switch (name) {
-      case 'Bash' || 'PowerShell' || 'execute':
+      case 'Bash' || 'bash' || 'PowerShell' || 'pwsh' || 'execute' || 'run_command':
         return to('bash', {
-          'command': first(['command', 'cmd']) ?? title,
+          'command': first(['command', 'cmd', 'CommandLine']) ?? title,
           'description': args['description'],
         });
-      case 'Read' || 'read':
+      case 'Read' || 'read' || 'read_file' || 'view_file':
         return to('read', {
-          'file_path': first(['file_path', 'path']) ?? title,
+          'file_path': pathArg() ?? title,
           'offset': args['offset'],
           'limit': args['limit'],
         });
-      case 'Write':
+      case 'Write' || 'write' || 'write_file' || 'write_to_file' || 'create_file':
         return to('write', {
-          'file_path': first(['file_path', 'path']),
-          'content': args['content'],
-        });
-      case 'Edit' || 'edit':
-        return to('edit', {
-          'file_path': first(['file_path', 'path']) ?? title,
-          'old_string': args['old_string'],
-          'new_string': args['new_string'],
+          'file_path': pathArg() ?? title,
+          'content': first(['content', 'CodeContent', 'file_text']),
         }, meta: _diffMeta(view));
-      case 'MultiEdit':
+      case 'Edit' || 'edit' || 'edit_file' || 'replace_file_content' || 'multi_replace_file_content' || 'delete' || 'move':
+        final oldStr = first(['old_string', 'oldText', 'old_str', 'TargetContent']);
+        final newStr = first(['new_string', 'newText', 'new_str', 'ReplacementContent']);
+        final whole = first(['content', 'CodeContent', 'file_text']);
+        final diffMeta = _diffMeta(view);
+        if (oldStr == null && newStr == null && whole != null && diffMeta == null) {
+          return to('write', {
+            'file_path': pathArg() ?? title,
+            'content': whole,
+          });
+        }
         return to('edit', {
-          'file_path': first(['file_path']),
+          'file_path': pathArg() ?? title,
+          'old_string': oldStr,
+          'new_string': newStr,
+        }, meta: diffMeta);
+      case 'str_replace_editor':
+        return to('str_replace_editor', {
+          ...args,
+          'path': pathArg() ?? title,
+        }, meta: _diffMeta(view));
+      case 'MultiEdit' || 'multi_edit':
+        return to('edit', {
+          'file_path': pathArg() ?? title,
         }, meta: _diffMeta(view));
       case 'NotebookEdit':
         return to('edit', {
-          'file_path': first(['notebook_path', 'file_path']),
+          'file_path': first(['notebook_path', 'file_path']) ?? pathArg(),
         });
       case 'Glob':
         return to('glob', {
@@ -1288,15 +1377,45 @@ class AgentTranscript {
     return _Normal(name, args.isEmpty && title != null ? {'description': title} : args, null);
   }
 
+  static String? _diffFirstPath(JsonMap? view) {
+    final diffs = _diffs(view?['card'] == 'diff' ? view!['diffs'] : null);
+    final path = diffs.map((d) => d.path).firstWhere((p) => p.isNotEmpty, orElse: () => '');
+    return path.isEmpty ? null : path;
+  }
+
   static Map<String, Object?>? _diffMeta(JsonMap? view) {
     final diffs = _diffs(view?['card'] == 'diff' ? view!['diffs'] : null);
     if (diffs.isEmpty) return null;
+    final firstPath = diffs.map((d) => d.path).firstWhere((p) => p.isNotEmpty, orElse: () => '');
     return {
+      if (firstPath.isNotEmpty) 'filePath': firstPath,
       'diffs': [
         for (final d in diffs) {'oldText': ?d.oldText, 'newText': d.newText},
       ],
     };
   }
+}
+
+/// Multi-script (CJK + Latin/code) calibrated token estimator for live streaming
+/// tokens/s before settled usage arrives (matches `agentbox-telemetry.js`).
+int _estimateStreamTokens(String text) {
+  if (text.isEmpty) return 0;
+  var cjk = 0;
+  var other = 0;
+  for (var i = 0; i < text.length; i++) {
+    final code = text.codeUnitAt(i);
+    if ((code >= 0x4e00 && code <= 0x9fff) ||
+        (code >= 0x3400 && code <= 0x4dbf) ||
+        (code >= 0x3000 && code <= 0x30ff) ||
+        (code >= 0xac00 && code <= 0xd7af) ||
+        (code >= 0xff00 && code <= 0xffef)) {
+      cjk++;
+    } else {
+      other++;
+    }
+  }
+  final est = (cjk * 0.65 + other * 0.27).round();
+  return est < 1 ? 1 : est;
 }
 
 class _Normal {
@@ -1312,36 +1431,227 @@ class _Normal {
 }
 
 /// One turn as it builds: bounds in the transcript's seq space, a model
-/// span per reported usage, a tool span per call.
+/// span per model step/attempt (carrying real firstToken/lastToken & usage),
+/// and a tool span per call.
 class _Turn {
-  _Turn(this.number, this.startSeq, this.start);
+  _Turn(this.number, this.startSeq, this.start) : _boundary = start;
 
   final int number;
   int startSeq;
   final DateTime start;
+  DateTime _boundary;
   bool hasContent = false;
   int? endSeq;
   DateTime? end;
   TurnEndReason? reason;
   final spans = <TraceSpan>[];
   final _tools = <String, int>{};
+  final _attempts = <String, int>{};
+  final _streamedText = <String, StringBuffer>{};
 
-  void span({required int seq, required DateTime time, required TokenUsage? usage, String? model}) {
-    final models = spans.where((s) => s.kind == TraceKind.model);
+  int get _modelCount => spans.where((s) => s.kind == TraceKind.model).length;
+
+  int? get _lastModelIndex {
+    for (var i = spans.length - 1; i >= 0; i--) {
+      if (spans[i].kind == TraceKind.model) return i;
+    }
+    return null;
+  }
+
+  void attemptStart(String attemptId, {required int seq, required DateTime time, String? model}) {
+    if (attemptId.isNotEmpty && _attempts.containsKey(attemptId)) return;
+    final idx = spans.length;
     spans.add(
       TraceSpan(
         kind: TraceKind.model,
-        step: models.length,
+        step: _modelCount,
         seq: seq,
-        start: models.lastOrNull?.end ?? start,
+        start: time,
+        model: model,
+      ),
+    );
+    if (attemptId.isNotEmpty) _attempts[attemptId] = idx;
+  }
+
+  void attemptDelta(
+    String attemptId, {
+    required int seq,
+    required DateTime time,
+    required String text,
+    required bool reasoning,
+    String? model,
+  }) {
+    if (attemptId.isNotEmpty && !_attempts.containsKey(attemptId)) {
+      attemptStart(attemptId, seq: seq, time: time, model: model);
+    }
+    final idx = attemptId.isNotEmpty ? _attempts[attemptId] : _lastModelIndex;
+    if (idx == null) return;
+    final span = spans[idx];
+    spans[idx] = _copySpan(
+      span,
+      firstToken: span.firstToken ?? time,
+      lastToken: time,
+      hasText: span.hasText || (!reasoning && text.trim().isNotEmpty),
+      hasReasoning: span.hasReasoning || (reasoning && text.trim().isNotEmpty),
+      model: span.model ?? model,
+    );
+    if (text.isNotEmpty) {
+      final buf = _streamedText.putIfAbsent(attemptId, StringBuffer.new);
+      if (buf.length < 65536) buf.write(text);
+    }
+  }
+
+  void attemptCommit(
+    String attemptId, {
+    required int seq,
+    required DateTime time,
+    DateTime? firstToken,
+    DateTime? lastToken,
+    TokenUsage? usage,
+    String? model,
+    required bool hasText,
+    required bool hasReasoning,
+    required bool interrupted,
+  }) {
+    final idx = attemptId.isNotEmpty ? _attempts[attemptId] : null;
+    if (idx != null) {
+      final span = spans[idx];
+      final effectiveFirst = span.firstToken ?? firstToken;
+      final effectiveLast = lastToken ?? span.lastToken ?? (effectiveFirst != null ? time : null);
+      spans[idx] = _copySpan(
+        span,
+        seq: seq,
         end: time,
+        firstToken: effectiveFirst,
+        lastToken: effectiveLast,
+        usage: usage ?? span.usage,
+        model: model ?? span.model,
+        hasText: hasText || span.hasText,
+        hasReasoning: hasReasoning || span.hasReasoning,
+        interrupted: interrupted,
+      );
+    } else {
+      final effectiveLast = lastToken ?? (firstToken != null ? time : null);
+      final newIdx = spans.length;
+      spans.add(
+        TraceSpan(
+          kind: TraceKind.model,
+          step: _modelCount,
+          seq: seq,
+          start: _boundary,
+          end: time,
+          firstToken: firstToken,
+          lastToken: effectiveLast,
+          usage: usage,
+          model: model,
+          hasText: hasText,
+          hasReasoning: hasReasoning,
+          interrupted: interrupted,
+        ),
+      );
+      if (attemptId.isNotEmpty) _attempts[attemptId] = newIdx;
+    }
+    _streamedText.remove(attemptId);
+    _boundary = time;
+  }
+
+  void attemptDrop(String attemptId) {
+    _streamedText.remove(attemptId);
+    final idx = _attempts.remove(attemptId);
+    if (idx == null || idx >= spans.length) return;
+    final span = spans[idx];
+    if (span.open && span.usage == null && span.toolCalls == 0 && !span.hasText && !span.hasReasoning) {
+      spans[idx] = _copySpan(span, seq: -1, end: span.lastToken ?? span.start, cutShort: true);
+    }
+  }
+
+  void attachUsage({
+    required int seq,
+    required DateTime time,
+    required TokenUsage? usage,
+    DateTime? firstToken,
+    DateTime? lastToken,
+    String? model,
+    bool turnLevel = false,
+  }) {
+    if (usage == null) return;
+    // Scan for model spans that haven't received usage yet.
+    final unattributed = <int>[];
+    var anyAttributed = false;
+    for (var i = 0; i < spans.length; i++) {
+      final s = spans[i];
+      if (s.kind != TraceKind.model || s.seq < 0) continue;
+      if (s.usage == null) {
+        unattributed.add(i);
+      } else {
+        anyAttributed = true;
+      }
+    }
+    if (turnLevel && anyAttributed) return;
+    if (unattributed.isNotEmpty) {
+      final idx = unattributed.last;
+      final target = spans[idx];
+      final endTime = target.end ?? time;
+      DateTime? effFirst = target.firstToken ?? firstToken;
+      DateTime? effLast = target.lastToken ?? lastToken ?? (effFirst != null ? endTime : null);
+      // When a single turn-level usage covers multiple model attempts in this turn,
+      // sum only their actual decoding windows (excluding tool execution gaps) so
+      // `tracesTokensPerSecond` computes true decoding tokens/s.
+      if (turnLevel && unattributed.length > 1) {
+        var totalDecodingMs = 0;
+        for (final i in unattributed) {
+          final d = spans[i].decoding;
+          if (d != null && !d.isNegative) totalDecodingMs += d.inMilliseconds;
+        }
+        if (totalDecodingMs >= 200) {
+          effLast = endTime;
+          effFirst = endTime.subtract(Duration(milliseconds: totalDecodingMs));
+        }
+      }
+      spans[idx] = _copySpan(
+        target,
+        end: endTime,
+        firstToken: effFirst,
+        lastToken: effLast,
+        usage: usage,
+        model: model ?? target.model,
+      );
+      return;
+    }
+    final effLast = lastToken ?? (firstToken != null ? time : null);
+    spans.add(
+      TraceSpan(
+        kind: TraceKind.model,
+        step: _modelCount,
+        seq: seq,
+        start: _boundary,
+        end: time,
+        firstToken: firstToken,
+        lastToken: effLast,
         usage: usage,
         model: model,
       ),
     );
+    _boundary = time;
   }
 
   void tool(int seq, DateTime time, String callId, String name, String arguments) {
+    // Ensure tool-only turns still count at least 1 model step.
+    if (_modelCount == 0) {
+      spans.add(
+        TraceSpan(
+          kind: TraceKind.model,
+          step: 0,
+          seq: seq > 0 ? seq - 1 : seq,
+          start: _boundary,
+          end: time,
+          toolCalls: 1,
+        ),
+      );
+    } else if (_lastModelIndex case final idx?) {
+      final prev = spans[idx];
+      spans[idx] = _copySpan(prev, toolCalls: prev.toolCalls + 1);
+    }
     _tools[callId] = spans.length;
     spans.add(
       TraceSpan(
@@ -1360,24 +1670,77 @@ class _Turn {
     final index = callId == null ? null : _tools[callId];
     if (index == null) return;
     final span = spans[index];
-    spans[index] = TraceSpan(
-      kind: span.kind,
-      step: span.step,
-      seq: span.seq,
-      start: span.start,
-      end: time,
-      callId: span.callId,
-      toolName: span.toolName,
-      arguments: span.arguments,
-      failed: failed,
-    );
+    spans[index] = _copySpan(span, end: time, failed: failed);
+    _boundary = time;
   }
 
   void close(int seq, DateTime time, TurnEndReason reason) {
+    for (var i = 0; i < spans.length; i++) {
+      final s = spans[i];
+      if (s.open) spans[i] = _copySpan(s, end: time, cutShort: true);
+    }
+    _streamedText.clear();
     endSeq = seq;
     end = time;
     this.reason = reason;
   }
+
+  double? liveStreamingSpeed() {
+    if (end != null) return null;
+    for (final entry in _attempts.entries.toList().reversed) {
+      final span = spans[entry.value];
+      if (!span.open) continue;
+      final first = span.firstToken;
+      final last = span.lastToken;
+      if (first == null || last == null) continue;
+      final ms = last.difference(first).inMilliseconds;
+      if (ms < 200) continue;
+      final text = _streamedText[entry.key]?.toString() ?? '';
+      if (text.isEmpty) continue;
+      return _estimateStreamTokens(text) / (ms / 1000);
+    }
+    return null;
+  }
+
+  static TraceSpan _copySpan(
+    TraceSpan s, {
+    int? seq,
+    DateTime? end,
+    bool? cutShort,
+    TokenUsage? usage,
+    String? model,
+    DateTime? firstToken,
+    DateTime? lastToken,
+    bool? hasText,
+    bool? hasReasoning,
+    int? toolCalls,
+    bool? interrupted,
+    bool? failed,
+  }) => TraceSpan(
+    kind: s.kind,
+    step: s.step,
+    seq: seq ?? s.seq,
+    start: s.start,
+    end: end ?? s.end,
+    cutShort: cutShort ?? s.cutShort,
+    usage: usage ?? s.usage,
+    provider: s.provider,
+    model: model ?? s.model,
+    firstToken: firstToken ?? s.firstToken,
+    lastToken: lastToken ?? s.lastToken,
+    retries: s.retries,
+    retryFailures: s.retryFailures,
+    hasText: hasText ?? s.hasText,
+    hasReasoning: hasReasoning ?? s.hasReasoning,
+    toolCalls: toolCalls ?? s.toolCalls,
+    interrupted: interrupted ?? s.interrupted,
+    callId: s.callId,
+    toolName: s.toolName,
+    arguments: s.arguments,
+    dispatched: s.dispatched,
+    failed: failed ?? s.failed,
+    outcome: s.outcome,
+  );
 
   TurnTrace trace() => TurnTrace(
     turn: number,

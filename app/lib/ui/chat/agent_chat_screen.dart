@@ -46,6 +46,7 @@ import '../remote/channels/agent_channel_sheet.dart';
 import '../remote/channels/channel_bits.dart' show agentHasChannels;
 import '../session/agent_conversation_panel.dart' show AgentConversationPanel, openAgentDetail;
 import '../terminal/terminal_open.dart';
+import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../share/share_entry.dart' show AgentShareScope;
 import 'agent/agent_commands.dart';
@@ -402,19 +403,39 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
     unawaited(_send(mode));
   }
 
-  /// Where a plain send goes while a turn runs: what the Host's
-  /// 「AI 工作时发送」 says, queued without one. An agent that cannot be told
-  /// mid-turn is stopped for it instead.
-  SendMode _busyMode(AgentChatView view) => switch (ref.read(_busySendProvider)) {
-    'steer' => view.steersWhileRunning ? SendMode.steer : SendMode.interrupt,
-    _ => SendMode.queue,
-  };
+  /// Where a plain send goes while a turn runs: defaults to 「插话」
+  /// ([agentBusySendModeProvider]), falling back gracefully if unavailable.
+  SendMode _busyMode(AgentChatView view) {
+    final picked = ref.read(agentBusySendModeProvider);
+    final allowed = _sendModes(view);
+    if (allowed.contains(picked)) return picked;
+    if (allowed.contains(SendMode.steer)) return SendMode.steer;
+    if (allowed.contains(SendMode.queue)) return SendMode.queue;
+    return SendMode.interrupt;
+  }
 
   static Set<SendMode> _sendModes(AgentChatView view) => {
     if (view.steersWhileRunning) SendMode.steer,
     SendMode.interrupt,
     if (view.queuesWhileRunning) SendMode.queue,
   };
+
+  static String _steerHintFor(BuildContext context, AgentChatView view) => view.nativeSteersWhileRunning
+      ? context.l10n.chatSteerHint
+      : '不中断当前任务，本轮结束后最优先插入处理';
+
+  Future<void> _pickDefaultBusyMode(AgentChatView view) async {
+    Feel.tick();
+    final mode = await showSendModeSheet(
+      context,
+      modes: _sendModes(view),
+      selected: _busyMode(view),
+      steerHint: _steerHintFor(context, view),
+    );
+    if (mode != null && mounted) {
+      unawaited(ref.read(agentBusySendModeProvider.notifier).set(mode));
+    }
+  }
 
   /// 「接着说」: what is said goes into the draft at the caret; null without dictation.
   VoidCallback? get _dictateMore => !_voice.available || _voice.active
@@ -435,7 +456,13 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
       setState(() => _sendToolbar = intent);
       return;
     }
-    final mode = await showSendModeSheet(context, modes: _sendModes(view), onDictate: _dictateMore);
+    final mode = await showSendModeSheet(
+      context,
+      modes: _sendModes(view),
+      selected: _busyMode(view),
+      steerHint: _steerHintFor(context, view),
+      onDictate: _dictateMore,
+    );
     if (mode != null && _matches(intent)) await _send(mode);
   }
 
@@ -858,6 +885,8 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
     final awaited = empty && (view.loading || view.saved != null);
     ref.watch(agentChatDefaultsProvider(view.backendId).select((defaults) => defaults.commands));
     ref.watch(_busySendProvider);
+    final busyMode = ref.watch(agentBusySendModeProvider);
+    final effectiveBusyMode = _busyMode(view);
     final commands = _commandsOf(view);
     final palette = _fullscreenDraft || !connected ? null : _palette(commands);
     final activity = _activityOf(view);
@@ -872,6 +901,22 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
     final hasModeEntry = agentShowsMode(modes);
     final showWakeCapsule = !view.started && connected;
     final modeBesideStrip = activity != null && !typing && hasModeEntry;
+    final showBusyModeChip = activity != null && view.running && !typing && connected && view.steersWhileRunning;
+    final stripAccessory = (!showBusyModeChip && !modeBesideStrip)
+        ? null
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 6,
+            children: [
+              if (showBusyModeChip)
+                _AgentBusyModeChip(
+                  mode: effectiveBusyMode == busyMode ? busyMode : effectiveBusyMode,
+                  nativeSteer: view.nativeSteersWhileRunning,
+                  onTap: () => unawaited(_pickDefaultBusyMode(view)),
+                ),
+              if (modeBesideStrip) AgentModeStripChip(view: modes),
+            ],
+          );
 
     final scaffold = Scaffold(
       backgroundColor: Colors.transparent,
@@ -1062,8 +1107,8 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
                         todoProgress: ref.watch(dockFoldedProvider),
                         operatingSystem: ref.watch(operatingSystemProvider),
                       ),
-                      // The mode stays a tap away beside the strip, as DSH's 「完全权限」 does.
-                      accessory: modeBesideStrip ? AgentModeStripChip(view: modes) : null,
+                      // The mode & mid-turn interject pill stay a tap away beside the run strip.
+                      accessory: stripAccessory,
                     ),
                   ],
                 ),
@@ -1079,7 +1124,13 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
                 decoratePanel: false,
                 deferEscapeToFocus: _focus,
                 onDismiss: _dismissSendToolbar,
-                panel: SendModeToolbar(onPick: _pickSendToolbarMode, modes: _sendModes(view), onDictate: _dictateMore),
+                panel: SendModeToolbar(
+                  onPick: _pickSendToolbarMode,
+                  modes: _sendModes(view),
+                  selected: effectiveBusyMode,
+                  steerHint: _steerHintFor(context, view),
+                  onDictate: _dictateMore,
+                ),
                 bar: Composer(
                   key: ValueKey(_draftKey),
                   fullscreen: _fullscreenDraft,
@@ -1112,8 +1163,10 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
                       : question != null
                       ? l10n.commonWaitingAnswer
                       : null,
-                  runningHint: switch (_busyMode(view)) {
-                    SendMode.steer => null,
+                  runningHint: switch (effectiveBusyMode) {
+                    SendMode.steer => view.nativeSteersWhileRunning
+                        ? '随时补充内容，发送即插话（不中断）'
+                        : '随时补充内容，发送即优先插话',
                     SendMode.interrupt => l10n.agentRunningHintInterrupt,
                     _ when view.queuesWhileRunning => l10n.agentRunningHintQueue,
                     _ => isDesktop ? l10n.desktopAgentRunningHintBusy : l10n.agentRunningHintBusy,
@@ -1306,4 +1359,85 @@ RunActivity? _activityOf(AgentChatView view) {
     break;
   }
   return make(ActivityKind.waiting, appL10n.activityThinkingNow);
+}
+
+/// 运行中位于状态条右侧的一键切换胶囊（「插话」/「排队」/「打断」），
+/// 让用户无需盲猜长按即可清晰知晓并切换当前任务执行期间的发送方式。
+class _AgentBusyModeChip extends StatelessWidget {
+  const _AgentBusyModeChip({
+    required this.mode,
+    required this.nativeSteer,
+    required this.onTap,
+  });
+
+  final SendMode mode;
+  final bool nativeSteer;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dsh = DshColors.of(context);
+    final (icon, label, color, hint) = switch (mode) {
+      SendMode.steer => (
+        AppIcons.steer,
+        l10n.chatSteer,
+        scheme.primary,
+        nativeSteer ? l10n.chatSteerHint : '不中断当前任务，本轮结束后最优先插入处理',
+      ),
+      SendMode.interrupt => (
+        AppIcons.interrupt,
+        '打断',
+        dsh.warning,
+        l10n.chatInterruptHint,
+      ),
+      _ => (
+        AppIcons.queued,
+        l10n.chatQueue,
+        scheme.onSurfaceVariant,
+        l10n.chatQueueHint,
+      ),
+    };
+    return Tooltip(
+      message: hint,
+      child: Semantics(
+        button: true,
+        label: '${l10n.chatSendMode}: $label',
+        hint: hint,
+        excludeSemantics: true,
+        onTap: onTap,
+        child: GlassSurface(
+          key: const ValueKey('agent-busy-mode-chip'),
+          tier: GlassTier.chrome,
+          stadium: true,
+          onTap: onTap,
+          child: SizedBox(
+            height: 36,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 4,
+                children: [
+                  Icon(icon, size: 15, color: color),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontSize: 12.5,
+                      fontWeight: mode == SendMode.steer ? FontWeight.w600 : FontWeight.w500,
+                      color: mode == SendMode.steer ? scheme.primary : scheme.onSurface,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

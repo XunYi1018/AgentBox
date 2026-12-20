@@ -5,6 +5,16 @@ import {
   buildUploadedMultimodalBlocks as __agentboxBuildMultimodalBlocks,
   summarizeModalities as __agentboxSummarizeModalities,
 } from '../../agentbox-multimodal.js';
+import {
+  canNativeAcpSteer as __agentboxCanNativeAcpSteer,
+  enrichAcpToolInput as __agentboxEnrichAcpToolInput,
+  estimateTextTokens as __agentboxEstimateTextTokens,
+  extractAcpFallbackDiffs as __agentboxExtractAcpFallbackDiffs,
+  extractAcpPath as __agentboxExtractAcpPath,
+  inferAcpToolKind as __agentboxInferAcpToolKind,
+  normalizeAcpPromptUsage as __agentboxNormalizeAcpPromptUsage,
+  sendNativeAcpSteer as __agentboxSendNativeAcpSteer,
+} from '../../agentbox-telemetry.js';
 const require = __dshGoCreateRequire(import.meta.url);
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -27547,7 +27557,10 @@ var KINDS = {
   search: ["Grep", { displayKey: "tool-name-grep", category: "other" }],
   fetch: ["WebFetch", { displayKey: "tool-name-webfetch", category: "other" }]
 };
-var kind = (call) => call.kind != null && Object.hasOwn(KINDS, call.kind) ? KINDS[call.kind] : [call.kind ?? "tool", { category: "other" }];
+var kind = (call) => {
+  const base = call.kind != null && Object.hasOwn(KINDS, call.kind) ? KINDS[call.kind] : [call.kind ?? "tool", { category: "other" }];
+  return __agentboxInferAcpToolKind(call, base);
+};
 var acpToolName = (call) => mcpTool(call)?.name ?? kind(call)[0];
 function acpToolInput(call) {
   const mcp = mcpTool(call);
@@ -27556,17 +27569,18 @@ function acpToolInput(call) {
   const input = record(raw);
   if (input === void 0 && raw != null) return raw;
   const args = { ...input };
-  const path = string(args.file_path) ?? string(call.locations?.[0]?.path);
+  const path = string(args.file_path) ?? string(call.locations?.[0]?.path) ?? __agentboxExtractAcpPath(call);
   if (path !== void 0) {
     args.file_path = path;
     if (string(args.path) === void 0) args.path = path;
   }
   if (call.kind === "execute" && string(args.command) === void 0 && typeof args.cmd === "string") args.command = args.cmd;
   if (call.kind === "search" && string(args.pattern) === void 0 && typeof args.query === "string") args.pattern = args.query;
-  return args;
+  return __agentboxEnrichAcpToolInput(call, args);
 }
 function acpDiffs(call) {
-  return (call.content ?? []).flatMap((item) => item.type === "diff" && typeof item.path === "string" && typeof item.newText === "string" ? [{ path: item.path, oldText: typeof item.oldText === "string" ? item.oldText : null, newText: item.newText }] : []);
+  const native = (call.content ?? []).flatMap((item) => item.type === "diff" && typeof item.path === "string" && typeof item.newText === "string" ? [{ path: item.path, oldText: typeof item.oldText === "string" ? item.oldText : null, newText: item.newText }] : []);
+  return __agentboxExtractAcpFallbackDiffs(call, native);
 }
 function title(call) {
   const input = record(acpToolInput(call));
@@ -27683,15 +27697,7 @@ function acpCost(value) {
   return { amount: cost.amount, currency: cost.currency, source: "backend" };
 }
 function acpPromptUsage(value) {
-  const raw = record2(value);
-  if (raw === void 0) return void 0;
-  const usage = {};
-  const keys = [["inputTokens", "input"], ["outputTokens", "output"], ["cachedReadTokens", "cacheRead"], ["cachedWriteTokens", "cacheWrite"]];
-  for (const [wire, field] of keys) {
-    const count = tokenCount(raw[wire]);
-    if (count !== void 0) usage[field] = count;
-  }
-  return Object.keys(usage).length === 0 ? void 0 : usage;
+  return __agentboxNormalizeAcpPromptUsage(value);
 }
 
 // src/backends/acp/agy.ts
@@ -27857,6 +27863,12 @@ var AcpTranslator = class {
   live = false;
   /** The last cumulative session cost the agent reported. */
   cost;
+  /** Passive per-turn context & output stream telemetry for honest tokens/s & usage fallback. */
+  lastContextUsed = 0;
+  turnStartContextUsed = 0;
+  turnOutputChars = "";
+  turnFirstTokenTime;
+  turnLastTokenTime;
   get currentTurn() {
     return this.turn;
   }
@@ -27867,10 +27879,19 @@ var AcpTranslator = class {
     this.step = 0;
     this.turnOpen = true;
     this.live = live2;
+    this.turnStartContextUsed = this.lastContextUsed;
+    this.turnOutputChars = "";
+    this.turnFirstTokenTime = void 0;
+    this.turnLastTokenTime = void 0;
     const time = now();
     events.push({ type: "turn.start", turn: this.turn, origin: "user", userMessageId: id, time });
     events.push({ type: "user.message", id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: "user", text: text2, blocks, ...images.length === 0 ? {} : { images } });
     return events;
+  }
+  /** Records a mid-turn steered user message without closing the running turn. */
+  steerPrompt(id, text2, blocks, images = []) {
+    const time = now();
+    return [{ type: "user.message", id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: "steer", text: text2, blocks, ...images.length === 0 ? {} : { images } }];
   }
   update(update) {
     if (update.sessionUpdate !== "user_message_chunk" && this.userText !== void 0) {
@@ -27896,9 +27917,15 @@ var AcpTranslator = class {
         if (image !== void 0) attempt.images.push(image);
         if (text2 === "") return events;
         const reasoning = update.sessionUpdate === "agent_thought_chunk";
+        const deltaTime = now();
+        if (attempt.firstTokenTime === void 0) attempt.firstTokenTime = deltaTime;
+        attempt.lastTokenTime = deltaTime;
+        if (this.turnFirstTokenTime === void 0) this.turnFirstTokenTime = deltaTime;
+        this.turnLastTokenTime = deltaTime;
+        this.turnOutputChars += text2;
         if (reasoning) attempt.reasoning += text2;
         else attempt.text += text2;
-        events.push({ type: "assistant.delta", attemptId: attempt.id, index: attempt.index++, time: now(), delta: { kind: reasoning ? "reasoning" : "text", text: text2 } });
+        events.push({ type: "assistant.delta", attemptId: attempt.id, index: attempt.index++, time: deltaTime, delta: { kind: reasoning ? "reasoning" : "text", text: text2 } });
         return events;
       }
       case "tool_call":
@@ -27923,6 +27950,7 @@ var AcpTranslator = class {
         this.cost = acpCost(sample.cost) ?? this.cost;
         const used = tokenCount(sample.used);
         const max = tokenCount(sample.size);
+        if (used !== void 0) this.lastContextUsed = used;
         return used === void 0 ? [] : [{ type: "context.usage", used, ...max === void 0 ? {} : { max } }];
       }
       default:
@@ -27991,8 +28019,8 @@ var AcpTranslator = class {
     this.afterTool = false;
     events.push({ type: "step.start", turn: this.turn, step: this.step });
     const id = `${this.sessionId}#${this.turn}.${this.step}`;
-    this.attempt = { id, text: "", reasoning: "", index: 0, images: [] };
-    events.push({ type: "assistant.attempt.start", attemptId: id, turn: this.turn, step: this.step });
+    this.attempt = { id, text: "", reasoning: "", index: 0, images: [], firstTokenTime: void 0, lastTokenTime: void 0 };
+    events.push({ type: "assistant.attempt.start", attemptId: id, turn: this.turn, step: this.step, time: now() });
     return events;
   }
   settleAttempt() {
@@ -28003,7 +28031,20 @@ var AcpTranslator = class {
     if (attempt.reasoning !== "") blocks.push({ type: "reasoning", text: attempt.reasoning });
     if (attempt.text !== "") blocks.push({ type: "text", text: attempt.text });
     return [
-      { type: "assistant.message", seq: ++this.seq, anchor: attempt.id, turn: this.turn, step: this.step, attemptId: attempt.id, time: now(), blocks, canonical: true, ...attempt.images.length === 0 ? {} : { images: attempt.images } },
+      {
+        type: "assistant.message",
+        seq: ++this.seq,
+        anchor: attempt.id,
+        turn: this.turn,
+        step: this.step,
+        attemptId: attempt.id,
+        time: now(),
+        ...attempt.firstTokenTime === void 0 ? {} : { firstTokenTime: attempt.firstTokenTime },
+        ...attempt.lastTokenTime === void 0 ? {} : { lastTokenTime: attempt.lastTokenTime },
+        blocks,
+        canonical: true,
+        ...attempt.images.length === 0 ? {} : { images: attempt.images }
+      },
       { type: "assistant.attempt.end", attemptId: attempt.id, outcome: "committed" }
     ];
   }
@@ -28087,8 +28128,40 @@ var AcpTranslator = class {
     this.step = 0;
     this.turnOpen = false;
     this.afterTool = false;
-    if (usage !== void 0) events.push({ type: "usage", seq: ++this.seq, turn: this.turn, usage, time: now() });
-    events.push({ type: "turn.end", turn: this.turn, reason, time: now(), ...usage === void 0 ? {} : { usage }, ...this.cost === void 0 ? {} : { cost: this.cost } });
+    let resolvedUsage = usage;
+    if (resolvedUsage === void 0 && this.live) {
+      const estOutput = __agentboxEstimateTextTokens(this.turnOutputChars);
+      const ctxDelta = this.lastContextUsed > 0 ? this.lastContextUsed - this.turnStartContextUsed : 0;
+      const estInput = this.lastContextUsed > 0 ? (ctxDelta > 0 ? Math.max(0, ctxDelta - estOutput) : this.lastContextUsed) : 0;
+      if (estOutput > 0 || estInput > 0) {
+        resolvedUsage = { input: estInput, output: estOutput, estimated: true };
+      }
+    }
+    const endTime = now();
+    if (resolvedUsage !== void 0) {
+      events.push({
+        type: "usage",
+        seq: ++this.seq,
+        turn: this.turn,
+        usage: resolvedUsage,
+        time: endTime,
+        ...this.turnFirstTokenTime === void 0 ? {} : { firstTokenTime: this.turnFirstTokenTime },
+        ...this.turnLastTokenTime === void 0 ? {} : { lastTokenTime: this.turnLastTokenTime }
+      });
+    }
+    events.push({
+      type: "turn.end",
+      turn: this.turn,
+      reason,
+      time: endTime,
+      ...this.turnFirstTokenTime === void 0 ? {} : { firstTokenTime: this.turnFirstTokenTime },
+      ...this.turnLastTokenTime === void 0 ? {} : { lastTokenTime: this.turnLastTokenTime },
+      ...resolvedUsage === void 0 ? {} : { usage: resolvedUsage },
+      ...this.cost === void 0 ? {} : { cost: this.cost }
+    });
+    this.turnOutputChars = "";
+    this.turnFirstTokenTime = void 0;
+    this.turnLastTokenTime = void 0;
     return events;
   }
 };
@@ -29028,6 +29101,9 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     get modalities() {
       return __agentboxSummarizeModalities(promptCapabilities());
     },
+    get steer() {
+      return __agentboxCanNativeAcpSteer(agentKey, init);
+    },
     get models() {
       return config.models;
     },
@@ -29065,6 +29141,21 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     },
     async submit(input, placement) {
       if (status === "disposed") return { accepted: false, reason: "disposed", dropped: true };
+      if (placement === "steer" && status !== "idle" && !authentication?.busy && __agentboxCanNativeAcpSteer(agentKey, init)) {
+        const steered = await __agentboxSendNativeAcpSteer({
+          agentKey,
+          connection,
+          sessionId,
+          input,
+          promptBlocks,
+        });
+        if (steered.accepted) {
+          const blocks = input.blocks ?? [{ type: "text", text: input.text }];
+          emit(translator.steerPrompt(input.clientMessageId, input.text, blocks, input.images));
+          return { accepted: true, steered: true };
+        }
+        return { accepted: false, reason: "steer-fallback-queue", dropped: true };
+      }
       if (status !== "idle" || authentication?.busy || placement === "steer") return { accepted: false, reason: "busy", dropped: true };
       status = "running";
       const preparation = new AbortController();

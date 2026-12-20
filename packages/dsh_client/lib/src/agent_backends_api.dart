@@ -519,6 +519,7 @@ class AgentSessionCapabilities {
     this.account = false,
     this.login = false,
     this.queues = false,
+    this.steer = false,
     this.goals = false,
     this.subagents = false,
     this.subagentHistory = false,
@@ -566,6 +567,7 @@ class AgentSessionCapabilities {
       account: asBool(map['account']) ?? false,
       login: asBool(asMap(map['auth'])?['login']) ?? false,
       queues: asBool(map['queues']) ?? false,
+      steer: asBool(map['steer']) ?? false,
       goals: asBool(map['goals']) ?? false,
       subagents: asBool(map['subagents']) ?? false,
       subagentHistory: asBool(map['subagentHistory']) ?? false,
@@ -620,6 +622,10 @@ class AgentSessionCapabilities {
   /// instead of being refused. False from a Host too old to say.
   final bool queues;
 
+  /// True when the backend officially supports mid-turn steering without
+  /// interrupting the current turn (Claude/Codex/MiniMax Code/Pi).
+  final bool steer;
+
   /// A goal can be set, paused, resumed and cleared ([AgentChannel.setGoal]).
   final bool goals;
 
@@ -673,6 +679,7 @@ class AgentSessionCapabilities {
     account: account,
     login: login,
     queues: queues,
+    steer: steer,
     goals: goals,
     subagents: subagents,
     subagentHistory: subagentHistory,
@@ -1015,6 +1022,11 @@ class AgentChannel {
       'placement': placement,
     }),
   );
+
+  /// Removes an unsent queued or interjected message before it dispatches.
+  Future<bool> dequeue(String key, String clientMessageId) async =>
+      asBool(asMapOrEmpty(await request('dequeue', {'key': key, 'clientMessageId': clientMessageId}))['removed']) ??
+      false;
 
   /// Stops [turn] (the one this client saw running); a turn that has
   /// already ended is left alone. Throws when the Host could not confirm the

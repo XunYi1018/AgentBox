@@ -128,6 +128,8 @@ class AgentConversationPanel extends ConsumerWidget {
     final plans = view.transcript.plans.reversed.toList();
     final transcript = view.transcript;
     final hasUsage =
+        started ||
+        view.turns.isNotEmpty ||
         transcript.contextMax != null ||
         transcript.rateLimits.isNotEmpty ||
         transcript.cost != null ||
@@ -538,7 +540,7 @@ class _Figures extends StatelessWidget {
     final running = turns.where((t) => t.running).lastOrNull;
     final finished = turns.fold(Duration.zero, (sum, t) => sum + (t.duration ?? Duration.zero));
     final steps = turns.fold(0, (sum, t) => sum + t.steps);
-    final speed = speedFigure(tracesTokensPerSecond(turns));
+    final speed = speedFigure(tracesTokensPerSecond(turns) ?? view.transcript.liveTokensPerSecond);
     final usage = turns.expand((t) => t.spans).fold(TraceUsage.zero, (sum, s) => sum.add(s.usage));
     void openContext() => unawaited(showAgentUsageSheet(context));
 
@@ -601,7 +603,10 @@ class _Figures extends StatelessWidget {
           window: view.transcript.contextMax,
           hasTokens: usage.total > 0,
           facts: [
-            if (usage.total > 0) l10n.shellPanelTokensUsed(formatTokens(usage.total)),
+            if (usage.total > 0)
+              view.transcript.hasEstimatedUsage && !view.transcript.hasExactUsage
+                  ? '约 ${l10n.shellPanelTokensUsed(formatTokens(usage.total))}'
+                  : l10n.shellPanelTokensUsed(formatTokens(usage.total)),
             if (usage.cacheHitRate case final rate?) l10n.hubSessionCacheHit(formatPercent(rate)),
           ],
           onTap: openContext,

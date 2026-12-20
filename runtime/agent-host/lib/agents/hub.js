@@ -66,6 +66,7 @@ import {
   normalizeContextUsageSummary,
   readAgentContextPrefs,
 } from '../agentbox-context.js';
+import { AgentBoxUsageLedger } from '../agentbox-telemetry.js';
 import { Node } from '../hive/node.js';
 
 export { AgentError };
@@ -228,6 +229,7 @@ export class AgentHub {
   #peerDefaults; // what sessions opened for each other start with
   #dshAgent = false; // DSH takes part as an agent process of its own
   #neighbours;
+  #usageLedger;
   /** This host among the nodes it is linked to; each live session is its feed `s/<key>`. */
   node = (() => {
     const id = newId();
@@ -263,6 +265,7 @@ export class AgentHub {
     this.#idleMs = idleMs ?? (this.#phone ? 10 : 30) * 60_000;
     this.#settings = new SessionSettings(dataRoot, { idleMinutes: this.#idleMs / 60_000, maxLive: this.#maxLive });
     this.#sessionModes = new SessionModes(dataRoot);
+    this.#usageLedger = new AgentBoxUsageLedger(dataRoot);
     this.#load = load ?? (() => import(VENDOR.href));
     this.#gatewayFactory = gatewayFactory ?? (() => import('./gateway.js'));
     this.#mcpServers = mcpServers;
@@ -1514,6 +1517,8 @@ export class AgentHub {
       ...Object.fromEntries(Object.entries(METHODS).map(([flag, [name, method]]) => [flag, typeof capabilities[name]?.[method] === 'function'])),
       // Input sent while a turn runs waits for it: Claude and Codex queue it themselves, ACP in this hub.
       queues: true,
+      // True when the backend officially accepts mid-turn steering without interrupting (Claude/Codex/mcode/pi).
+      steer: kindOf(live.backendId) !== 'acp' || capabilities.steer === true,
       images: imageLimits(capabilities.images?.limits),
       modalities: capabilities.modalities ?? {
         image: capabilities.images !== undefined,
@@ -1614,15 +1619,36 @@ export class AgentHub {
     if (this.#live.get(live.key) !== live) return refuse('this session is no longer running on the host', staged);
     if (live.cancellation) return refuse('a cancellation is still unsettled for this session', staged);
     if (kindOf(live.backendId) === 'acp' && (placement === 'followup' || placement === 'steer')) {
+      const running = live.session.status !== 'idle';
+      // 1. 支持官方原生运行中插话的 ACP Agent（mcode / pi；严格排除 agy）：直接注入当前回合。
+      if (placement === 'steer' && running && live.queue.length === 0 && live.session.capabilities.steer === true) {
+        try {
+          const steered = await this.#send(live, input, staged, 'steer');
+          if (steered.accepted) {
+            live.claiming = false;
+            return steered;
+          }
+        } catch { /* fall back cleanly to priority interjection queue */ }
+        // 若当前回合已结束或原生插话暂不可用，降级进入优先插队队列而不丢消息。
+        if (this.#live.get(live.key) !== live) return refuse('this session is no longer running on the host', staged);
+      }
+      // 2. 标准单回合 ACP（如 Antigravity / DSH ACP）或已有排队消息时：无侵入优先插队（steer 排在 followup 之前）。
       if (live.queue.length > 0 || live.session.status !== 'idle') {
         if (live.queue.length >= MAX_QUEUED) return refuse('too many messages are already waiting for this turn', staged);
         live.claiming = false;
-        live.queue.push({ input, staged, sent: false });
+        const queuedItem = { input, staged, sent: false, placement: placement === 'steer' ? 'steer' : 'followup' };
+        if (queuedItem.placement === 'steer') {
+          let insertAt = live.queue.findIndex(item => !item.sent && item.placement !== 'steer');
+          if (insertAt === -1) insertAt = live.queue.length;
+          live.queue.splice(insertAt, 0, queuedItem);
+        } else {
+          live.queue.push(queuedItem);
+        }
         this.#publish(live, [this.#pending(live)]);
         return { accepted: true };
       }
-      // ACP has no steering: with no turn left to join, it is the next turn.
-      placement = 'followup';
+      // 空闲时直接开启新回合。
+      placement = 'turn';
     }
     try {
       const result = await this.#send(live, input, staged, placement);
@@ -1655,7 +1681,36 @@ export class AgentHub {
 
   /** The queue as the native backends announce theirs: what still waits, and what just left it. */
   #pending(live, change = {}) {
-    return { type: 'pending.changed', items: live.queue.map(({ input }) => ({ id: input.clientMessageId, text: input.text, placement: 'followup' })), ...change };
+    return {
+      type: 'pending.changed',
+      items: live.queue.map(({ input, placement }) => ({
+        id: input.clientMessageId,
+        text: input.text,
+        placement: placement === 'steer' ? 'steer' : 'followup',
+      })),
+      ...change,
+    };
+  }
+
+  /** Removes an unsent queued/interjected message before it dispatches. */
+  dequeue(key, clientMessageId) {
+    const live = this.#require(key);
+    const index = live.queue.findIndex(item => !item.sent && item.input.clientMessageId === clientMessageId);
+    if (index === -1) return { removed: false };
+    const [removed] = live.queue.splice(index, 1);
+    removed.staged?.release().catch(() => {});
+    this.#publish(live, [this.#pending(live, { discarded: [clientMessageId] })]);
+    return { removed: true };
+  }
+
+  /** Returns live cross-agent persistent usage statistics from the hub's ledger. */
+  usageStats({ days = 30 } = {}) {
+    return this.#usageLedger.query({ days });
+  }
+
+  /** Clears both in-memory and on-disk persistent usage statistics. */
+  resetUsageStats() {
+    return this.#usageLedger.reset();
   }
 
   /** Once the session is idle and no cancellation is unsettled, the oldest waiting input runs as a turn. */
@@ -2009,6 +2064,7 @@ export class AgentHub {
 
   async dispose() {
     this.#disposed = true;
+    this.#usageLedger?.flush();
     this.#pinnedGatewayRoutes.clear();
     this.#notifySlot();
     this.#detectPending.clear();
@@ -2081,7 +2137,9 @@ export class AgentHub {
     }
     if (live.claiming && batch.some(event => event.type === 'turn.start')) live.claiming = false;
     if (batch.length > 0) {
-      this.#publish(live, this.#withContext(live, batch));
+      const normalizedBatch = this.#withContext(live, batch);
+      this.#usageLedger?.observe(live, normalizedBatch);
+      this.#publish(live, normalizedBatch);
       if (this.#peers) this.#tellPeers(live, batch);
       if (batch.some(event => CONTEXT_MOVES.has(event.type))) this.#readContext(live);
       if (this.#idle(live) || this.#parkable(live)) this.#notifySlot();
@@ -2443,6 +2501,8 @@ export class AgentHub {
 
   /** The last thing a session's clients hear. */
   #end(live, reason, { park = false } = {}) {
+    this.#usageLedger?.forgetSession(live.key);
+    this.#usageLedger?.flush();
     this.#closedLogs.delete(live.key);
     this.#closedLogs.set(live.key, { cwd: live.session.cwd, messages: peerMessagesOf(logOf(live)).slice(-CLOSED_LOG_MESSAGES) });
     if (this.#closedLogs.size > CLOSED_LOGS) this.#closedLogs.delete(this.#closedLogs.keys().next().value);

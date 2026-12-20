@@ -8,6 +8,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { queryUsageStats, resetUsageStats } from './agentbox-telemetry.js';
 
 const execFileAsync = promisify(execFile);
 const MCODE_MARKET_TTL_MS = 6 * 60 * 60 * 1000;
@@ -1942,7 +1943,7 @@ export function createAgentBoxMcpProvider(dataRoot) {
 // HTTP 路由封装
 // ============================================================================
 
-export function createEcosystemRoutes({ dataRoot, send, readJson, error, resolveEnv }) {
+export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error, resolveEnv }) {
   const getEnv = async () => (await resolveEnv?.().catch(() => undefined)) ?? process.env;
 
   async function mcpResponse(synced) {
@@ -2132,6 +2133,19 @@ export function createEcosystemRoutes({ dataRoot, send, readJson, error, resolve
           const map = await loadUserMcpServers(dataRoot);
           const synced = await syncMcpToNativeAgents(map);
           send(res, 200, await mcpResponse(synced));
+          return true;
+        }
+
+        // ── 多 Agent 持久化用量统计账本 ──
+        if (sub === '/usage-stats' && req.method === 'GET') {
+          const days = Number(url.searchParams.get('days') || '30');
+          const stats = getHub?.()?.usageStats?.({ days }) ?? queryUsageStats(dataRoot, { days });
+          send(res, 200, stats);
+          return true;
+        }
+        if (sub === '/usage-stats/reset' && req.method === 'POST') {
+          const result = getHub?.()?.resetUsageStats?.() ?? resetUsageStats(dataRoot);
+          send(res, 200, result);
           return true;
         }
 

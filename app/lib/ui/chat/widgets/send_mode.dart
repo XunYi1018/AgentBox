@@ -23,6 +23,8 @@ const allSendModes = {SendMode.steer, SendMode.interrupt, SendMode.queue};
 Future<SendMode?> showSendModeSheet(
   BuildContext context, {
   Set<SendMode> modes = allSendModes,
+  SendMode? selected,
+  String? steerHint,
   VoidCallback? onDictate,
 }) => showAppSheet<SendMode>(
   context,
@@ -37,7 +39,7 @@ Future<SendMode?> showSendModeSheet(
           margin: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
           children: [
             for (final (mode, icon, title, subtitle) in [
-              (SendMode.steer, AppIcons.steer, appL10n.chatSteer, appL10n.chatSteerHint),
+              (SendMode.steer, AppIcons.steer, appL10n.chatSteer, steerHint ?? appL10n.chatSteerHint),
               (SendMode.interrupt, AppIcons.interrupt, appL10n.chatInterruptAndSend, appL10n.chatInterruptHint),
               (SendMode.queue, AppIcons.queued, appL10n.chatQueue, appL10n.chatQueueHint),
             ].where((row) => modes.contains(row.$1)))
@@ -47,6 +49,9 @@ Future<SendMode?> showSendModeSheet(
                 icon: icon,
                 title: title,
                 subtitle: subtitle,
+                trailing: selected == mode
+                    ? Icon(AppIcons.selected, size: 20, color: Theme.of(sheet).colorScheme.primary)
+                    : null,
                 onTap: () => Navigator.pop(sheet, mode),
               ),
             if (onDictate != null)
@@ -72,12 +77,25 @@ Future<SendMode?> showSendModeSheet(
 /// Compact floating glass capsule expanded directly above the composer when
 /// long-pressing send during a running turn (gated by `AppMotion.dynamicToolbar`).
 class SendModeToolbar extends StatelessWidget {
-  const SendModeToolbar({super.key, required this.onPick, this.modes = allSendModes, this.onDictate});
+  const SendModeToolbar({
+    super.key,
+    required this.onPick,
+    this.modes = allSendModes,
+    this.selected,
+    this.steerHint,
+    this.onDictate,
+  });
 
   final ValueChanged<SendMode> onPick;
 
   /// The ways offered: an agent that cannot be told mid-turn has no 插话.
   final Set<SendMode> modes;
+
+  /// Active mode to highlight; defaults to [SendMode.steer].
+  final SendMode? selected;
+
+  /// Custom subtitle/tooltip for 「插话」 (e.g. non-intrusive priority queue on standard ACP).
+  final String? steerHint;
 
   /// 「接着说」; null leaves it out.
   final VoidCallback? onDictate;
@@ -89,13 +107,14 @@ class SendModeToolbar extends StatelessWidget {
     final colors = theme.colorScheme;
     final dsh = DshColors.of(context);
     final quiet = colors.onSurfaceVariant;
+    final active = selected ?? SendMode.steer;
     final items = [
       for (final (mode, icon, label, hint, color) in [
-        (SendMode.steer, AppIcons.steer, l10n.chatSteer, l10n.chatSteerHint, colors.primary),
+        (SendMode.steer, AppIcons.steer, l10n.chatSteer, steerHint ?? l10n.chatSteerHint, colors.primary),
         (SendMode.interrupt, AppIcons.interrupt, l10n.chatInterruptAndSend, l10n.chatInterruptHint, dsh.warning),
         (SendMode.queue, AppIcons.queued, l10n.chatQueue, l10n.chatQueueHint, quiet),
       ])
-        if (modes.contains(mode)) (mode.name, icon, label, hint, color, mode == SendMode.steer, () => onPick(mode)),
+        if (modes.contains(mode)) (mode.name, icon, label, hint, color, mode == active, () => onPick(mode)),
       if (onDictate case final onDictate?)
         ('dictate', AppIcons.voice, l10n.chatDictateMore, l10n.chatDictateMoreHint, quiet, false, onDictate),
     ];

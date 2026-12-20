@@ -82,6 +82,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
   const compatRoutes = createCompatLlmRoutes({ getHub: () => hub, send, readJson, error });
   const ecosystemRoutes = createEcosystemRoutes({
     dataRoot,
+    getHub: () => hub,
     send,
     readJson,
     error,

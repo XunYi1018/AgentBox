@@ -137,10 +137,17 @@ class AgentQueuedSlot extends ConsumerWidget {
           ? null
           : _QueuedList(
               items: queued,
+              nativeSteer: view.nativeSteersWhileRunning,
               onResend: (item) {
                 Feel.tick();
                 unawaited(ref.read(agentChatProvider.notifier).send(item.text, steer: item.placement == 'steer'));
               },
+              onCancel: view.backendId.startsWith('acp:')
+                  ? (item) {
+                      Feel.tick();
+                      unawaited(ref.read(agentChatProvider.notifier).cancelQueued(item.id));
+                    }
+                  : null,
             ),
     );
   }
@@ -508,10 +515,17 @@ class _QueuedSlotState extends State<_QueuedSlot> {
 }
 
 class _QueuedList extends StatelessWidget {
-  const _QueuedList({required this.items, required this.onResend});
+  const _QueuedList({
+    required this.items,
+    required this.nativeSteer,
+    required this.onResend,
+    this.onCancel,
+  });
 
   final List<AgentQueued> items;
+  final bool nativeSteer;
   final ValueChanged<AgentQueued> onResend;
+  final ValueChanged<AgentQueued>? onCancel;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -520,7 +534,13 @@ class _QueuedList extends StatelessWidget {
     children: [
       for (final (index, item) in items.indexed) ...[
         if (index > 0) const SizedBox(height: 6),
-        _QueuedRow(key: ValueKey(item.id), item: item, onResend: item.dropped ? () => onResend(item) : null),
+        _QueuedRow(
+          key: ValueKey(item.id),
+          item: item,
+          nativeSteer: nativeSteer,
+          onResend: item.dropped ? () => onResend(item) : null,
+          onCancel: !item.dropped && onCancel != null ? () => onCancel!(item) : null,
+        ),
       ],
     ],
   );
@@ -528,27 +548,39 @@ class _QueuedList extends StatelessWidget {
 
 /// A message waiting for the turn, as the chat's not-yet-echoed bubble: the
 /// user's bubble faded, two lines at most, and under it 「插话 · 下一步生效」
-/// or 「排队中 · 本轮结束后发送」; one the backend let go reads 「未送达」 with
-/// 「重发」.
+/// or 「插话 · 本轮结束后优先插入」 / 「排队中 · 本轮结束后发送」; one the
+/// backend let go reads 「未送达」 with 「重发」; unsent ACP items offer 「撤销」.
 class _QueuedRow extends StatelessWidget {
-  const _QueuedRow({super.key, required this.item, this.onResend});
+  const _QueuedRow({
+    super.key,
+    required this.item,
+    required this.nativeSteer,
+    this.onResend,
+    this.onCancel,
+  });
 
   final AgentQueued item;
+  final bool nativeSteer;
   final VoidCallback? onResend;
+  final VoidCallback? onCancel;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final surfaces = DshSurfaces.of(context);
     final themeStyle = DshThemeStyle.of(context);
     final muted = DshColors.of(context).textTertiary;
-    final (icon, label) = item.dropped
-        ? (AppIcons.error, l10n.agentControlQueuedDropped)
-        : item.placement == 'steer'
-        ? (AppIcons.steer, l10n.chatSteerNextStep)
-        : (AppIcons.queued, l10n.chatQueuedAfterTurn);
+    final isSteer = !item.dropped && item.placement == 'steer';
+    final (icon, label, iconColor) = item.dropped
+        ? (AppIcons.error, l10n.agentControlQueuedDropped, muted)
+        : isSteer
+        ? (AppIcons.steer, nativeSteer ? l10n.chatSteerNextStep : '插话 · 本轮结束后优先插入', scheme.primary)
+        : (AppIcons.queued, l10n.chatQueuedAfterTurn, muted);
     final onResend = this.onResend;
+    final onCancel = this.onCancel;
+    final hasAction = onResend != null || onCancel != null;
     return FractionallySizedBox(
       widthFactor: 0.82,
       child: Column(
@@ -574,17 +606,21 @@ class _QueuedRow extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: EdgeInsets.only(top: onResend == null ? 4 : 0, right: onResend == null ? 8 : 0),
+            padding: EdgeInsets.only(top: hasAction ? 0 : 4, right: hasAction ? 0 : 8),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 12, color: muted),
+                Icon(icon, size: 12, color: iconColor),
                 const SizedBox(width: 4),
                 Flexible(
-                  child: Text(label, style: theme.textTheme.labelSmall?.copyWith(color: muted)),
+                  child: Text(
+                    label,
+                    style: theme.textTheme.labelSmall?.copyWith(color: isSteer ? scheme.primary : muted),
+                  ),
                 ),
                 if (onResend != null)
                   TextButton(
+                    key: ValueKey('queued-resend-${item.id}'),
                     onPressed: onResend,
                     style: TextButton.styleFrom(
                       minimumSize: const Size(0, 32),
@@ -594,6 +630,20 @@ class _QueuedRow extends StatelessWidget {
                       textStyle: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600),
                     ),
                     child: Text(l10n.agentControlResend),
+                  ),
+                if (onCancel != null)
+                  TextButton(
+                    key: ValueKey('queued-cancel-${item.id}'),
+                    onPressed: onCancel,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      tapTargetSize: MaterialTapTargetSize.padded,
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: muted,
+                      textStyle: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    child: const Text('撤销'),
                   ),
               ],
             ),

@@ -608,6 +608,27 @@ extension AgentBoxOpsApi on DshClient {
       restarted: (map['restarted'] is num) ? (map['restarted']! as num).toInt() : 0,
     );
   }
+
+  // 8. 跨 Agent 持久化用量统计账本
+  Future<AgentUsageStatsSnapshot> getAgentUsageStats({int days = 30}) async {
+    final conn = await _opsConnection();
+    final res = await conn.get(
+      '$ecosystemApiPrefix/usage-stats',
+      query: {'days': '$days'},
+      timeout: const Duration(seconds: 15),
+    );
+    return AgentUsageStatsSnapshot.fromJson(_decodeOps('/usage-stats', res));
+  }
+
+  Future<bool> resetAgentUsageStats() async {
+    final conn = await _opsConnection();
+    final res = await conn.postJson(
+      '$ecosystemApiPrefix/usage-stats/reset',
+      const {},
+      timeout: const Duration(seconds: 15),
+    );
+    return _decodeOps('/usage-stats/reset', res)['ok'] == true;
+  }
 }
 
 class PiContextModelItem {
@@ -760,6 +781,164 @@ class AgentContextConfig {
       defaultClaudeWindow: asInt(m['defaultClaudeWindow']) ?? 256000,
       claudeAutoCompactPct: asInt(m['claudeAutoCompactPct']),
       codex: m['codex'] is Map ? CodexContextConfig.fromJson(m['codex']) : null,
+    );
+  }
+}
+
+/// 跨 Agent 持久化用量统计的单桶汇总（今日 / 近 7 天 / 累计 / 单 Agent / 单模型 / 单日）。
+class AgentUsageBucket {
+  const AgentUsageBucket({
+    this.turns = 0,
+    this.steps = 0,
+    this.toolCalls = 0,
+    this.changedFiles = 0,
+    this.input = 0,
+    this.output = 0,
+    this.cacheRead = 0,
+    this.cacheWrite = 0,
+    this.reasoning = 0,
+    this.total = 0,
+    this.exactTurns = 0,
+    this.estimatedTurns = 0,
+    this.decodingMs = 0,
+    this.outputForSpeed = 0,
+    this.durationMs = 0,
+    this.cacheHitRate,
+    this.tokensPerSec,
+    this.cost = const {},
+  });
+
+  final int turns;
+  final int steps;
+  final int toolCalls;
+  final int changedFiles;
+  final int input;
+  final int output;
+  final int cacheRead;
+  final int cacheWrite;
+  final int reasoning;
+  final int total;
+  final int exactTurns;
+  final int estimatedTurns;
+  final int decodingMs;
+  final int outputForSpeed;
+  final int durationMs;
+  final double? cacheHitRate;
+  final double? tokensPerSec;
+  final Map<String, double> cost;
+
+  int get billedInput => input + cacheRead + cacheWrite;
+  bool get isEmpty => turns == 0 && total == 0;
+
+  factory AgentUsageBucket.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    final rawCost = asMapOrEmpty(m['cost']);
+    final cost = <String, double>{};
+    for (final entry in rawCost.entries) {
+      final n = asNum(entry.value)?.toDouble();
+      if (n != null && n > 0) cost[entry.key] = n;
+    }
+    return AgentUsageBucket(
+      turns: asInt(m['turns']) ?? 0,
+      steps: asInt(m['steps']) ?? 0,
+      toolCalls: asInt(m['toolCalls']) ?? 0,
+      changedFiles: asInt(m['changedFiles']) ?? 0,
+      input: asInt(m['input']) ?? 0,
+      output: asInt(m['output']) ?? 0,
+      cacheRead: asInt(m['cacheRead']) ?? 0,
+      cacheWrite: asInt(m['cacheWrite']) ?? 0,
+      reasoning: asInt(m['reasoning']) ?? 0,
+      total: asInt(m['total']) ?? 0,
+      exactTurns: asInt(m['exactTurns']) ?? 0,
+      estimatedTurns: asInt(m['estimatedTurns']) ?? 0,
+      decodingMs: asInt(m['decodingMs']) ?? 0,
+      outputForSpeed: asInt(m['outputForSpeed']) ?? 0,
+      durationMs: asInt(m['durationMs']) ?? 0,
+      cacheHitRate: asNum(m['cacheHitRate'])?.toDouble(),
+      tokensPerSec: asNum(m['tokensPerSec'])?.toDouble(),
+      cost: cost,
+    );
+  }
+}
+
+class AgentUsageGroupEntry {
+  const AgentUsageGroupEntry({
+    required this.key,
+    required this.bucket,
+    this.backendId,
+    this.model,
+  });
+
+  final String key;
+  final String? backendId;
+  final String? model;
+  final AgentUsageBucket bucket;
+
+  factory AgentUsageGroupEntry.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return AgentUsageGroupEntry(
+      key: asString(m['key']) ?? '',
+      backendId: asString(m['backendId']),
+      model: asString(m['model']),
+      bucket: AgentUsageBucket.fromJson(m),
+    );
+  }
+}
+
+class AgentUsageDayEntry {
+  const AgentUsageDayEntry({required this.day, required this.bucket});
+
+  final String day;
+  final AgentUsageBucket bucket;
+
+  factory AgentUsageDayEntry.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    return AgentUsageDayEntry(
+      day: asString(m['day']) ?? '',
+      bucket: AgentUsageBucket.fromJson(m),
+    );
+  }
+}
+
+class AgentUsageStatsSnapshot {
+  const AgentUsageStatsSnapshot({
+    this.updatedAt = 0,
+    this.todayKey = '',
+    this.today = const AgentUsageBucket(),
+    this.last7d = const AgentUsageBucket(),
+    this.allTime = const AgentUsageBucket(),
+    this.byBackendToday = const [],
+    this.byBackend7d = const [],
+    this.byBackendAll = const [],
+    this.byModel = const [],
+    this.daily = const [],
+  });
+
+  final int updatedAt;
+  final String todayKey;
+  final AgentUsageBucket today;
+  final AgentUsageBucket last7d;
+  final AgentUsageBucket allTime;
+  final List<AgentUsageGroupEntry> byBackendToday;
+  final List<AgentUsageGroupEntry> byBackend7d;
+  final List<AgentUsageGroupEntry> byBackendAll;
+  final List<AgentUsageGroupEntry> byModel;
+  final List<AgentUsageDayEntry> daily;
+
+  factory AgentUsageStatsSnapshot.fromJson(Object? raw) {
+    final m = asMapOrEmpty(raw);
+    final byBackend = asMapOrEmpty(m['byBackend']);
+    return AgentUsageStatsSnapshot(
+      updatedAt: asInt(m['updatedAt']) ?? 0,
+      todayKey: asString(m['todayKey']) ?? '',
+      today: AgentUsageBucket.fromJson(m['today']),
+      last7d: AgentUsageBucket.fromJson(m['last7d']),
+      allTime: AgentUsageBucket.fromJson(m['allTime']),
+      byBackendToday: asListOrEmpty(byBackend['today']).map(AgentUsageGroupEntry.fromJson).toList(growable: false),
+      byBackend7d: asListOrEmpty(byBackend['last7d']).map(AgentUsageGroupEntry.fromJson).toList(growable: false),
+      byBackendAll: asListOrEmpty(byBackend['allTime']).map(AgentUsageGroupEntry.fromJson).toList(growable: false),
+      byModel: asListOrEmpty(m['byModel']).map(AgentUsageGroupEntry.fromJson).toList(growable: false),
+      daily: asListOrEmpty(m['daily']).map(AgentUsageDayEntry.fromJson).toList(growable: false),
     );
   }
 }

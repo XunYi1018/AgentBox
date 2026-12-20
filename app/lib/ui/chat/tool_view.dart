@@ -268,7 +268,15 @@ class ToolView {
   bool get isFileTool => const {'read', 'write', 'edit', 'str_replace_editor', 'read_image'}.contains(name);
 
   /// 文件类工具的路径。
-  String? get path => arg('file_path') ?? arg('path');
+  String? get path {
+    final direct = arg('file_path') ?? arg('path') ?? arg('TargetFile') ?? arg('AbsolutePath') ?? arg('filePath');
+    if (direct != null && direct.trim().isNotEmpty) return direct;
+    final meta = item.meta;
+    if (meta is Map && meta['filePath'] is String && (meta['filePath'] as String).trim().isNotEmpty) {
+      return meta['filePath'] as String;
+    }
+    return null;
+  }
 
   /// bash / pwsh 的完整命令。
   String? get command => isTerminal ? arg('command') : null;
@@ -475,8 +483,8 @@ class ToolView {
     final fromMeta = _diffsFromMeta(item.meta);
     if (fromMeta != null) return fromMeta;
     if (name == 'edit') {
-      final from = arg('old_string');
-      final to = arg('new_string');
+      final from = arg('old_string') ?? arg('oldText') ?? arg('old_str') ?? arg('TargetContent');
+      final to = arg('new_string') ?? arg('newText') ?? arg('new_str') ?? arg('ReplacementContent');
       if (from != null && to != null) return [(oldText: from, newText: to)];
     }
     if (name == 'str_replace_editor' && arg('command') == 'str_replace') {
@@ -529,9 +537,9 @@ class ToolView {
 
   /// 新写入文件的内容(write 新建,或 str_replace_editor create)。
   String? get writtenContent {
-    if (name == 'write') return arg('content');
+    if (name == 'write') return arg('content') ?? arg('CodeContent') ?? arg('file_text');
     if (name == 'str_replace_editor' && arg('command') == 'create') {
-      return arg('file_text');
+      return arg('file_text') ?? arg('content');
     }
     return null;
   }

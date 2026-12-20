@@ -43,6 +43,7 @@ import '../common/app_sheet.dart';
 import '../common/list_page_row.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/status_chip.dart';
+import '../ecosystem/agent_usage_ledger_card.dart';
 import '../ecosystem/agentbox_ops_sheets.dart';
 import '../features/feature_widgets.dart';
 import '../hive/hive_entry.dart';
@@ -358,6 +359,13 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               title: 'CLI 统一版本与锁版中心',
               subtitle: '批量检查/升级 agy / mcode / dsh / pi，控制 Antigravity 自动更新锁版与回滚',
               onTap: () => unawaited(showCliUpdateCenterSheet(context, ref)),
+            ),
+            ListPageRow(
+              key: const ValueKey('agents-usage-stats'),
+              leading: const AgentMark.icon(AppIcons.chart),
+              title: '全 Agent 用量统计',
+              subtitle: '查看今日 / 近 7 天 / 累计 Token、出字速度、步数与各 Agent 消耗分布',
+              onTap: () => unawaited(showAgentUsageLedgerSheet(context)),
             ),
           ],
         ),
