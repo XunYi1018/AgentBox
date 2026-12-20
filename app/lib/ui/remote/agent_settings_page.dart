@@ -460,8 +460,8 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
                 ],
               ),
               gap,
-              if (_id == 'acp:agy') ...[
-                const AgyQuotaCard(inset: 16, asListCard: true),
+              if (supportsAgentQuota(_id)) ...[
+                AgentQuotaCard(backendId: _id, inset: 16, asListCard: true),
                 gap,
               ],
               _NewChatDefaults(backendId: _id, label: backend.label),

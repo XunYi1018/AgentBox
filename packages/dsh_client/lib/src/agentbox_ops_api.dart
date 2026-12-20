@@ -630,7 +630,7 @@ extension AgentBoxOpsApi on DshClient {
     return _decodeOps('/usage-stats/reset', res)['ok'] == true;
   }
 
-  /// 查询官方 `agy usage --json` 返回的 Antigravity 余量额度。
+  /// 查询官方 `agy usage --json` 返回的 Antigravity 余量额度（兼容旧调用）。
   Future<AgyQuotaSnapshot> getAgyQuota({bool refresh = false}) async {
     final conn = await _opsConnection();
     final res = await conn.get(
@@ -639,6 +639,20 @@ extension AgentBoxOpsApi on DshClient {
       timeout: const Duration(seconds: 35),
     );
     return AgyQuotaSnapshot.fromJson(_decodeOps('/agy-quota', res));
+  }
+
+  /// 查询指定 Agent（`acp:agy` / `acp:mcode`）的官方余量额度与刷新时间。
+  Future<AgyQuotaSnapshot> getAgentQuota(String backendId, {bool refresh = false}) async {
+    final conn = await _opsConnection();
+    final res = await conn.get(
+      '$ecosystemApiPrefix/agent-quota',
+      query: {
+        'agent': backendId,
+        if (refresh) 'refresh': '1',
+      },
+      timeout: backendId == 'acp:agy' ? const Duration(seconds: 35) : const Duration(seconds: 18),
+    );
+    return AgyQuotaSnapshot.fromJson(_decodeOps('/agent-quota', res));
   }
 }
 
@@ -954,7 +968,12 @@ class AgentUsageStatsSnapshot {
   }
 }
 
-/// 官方 `agy usage --json` 返回的单个余量额度窗口（如 5 小时余量 / 每周余量）。
+/// 统一多 Agent 官方余量额度模型别名（兼容既有 `AgyQuota*` 类型名）。
+typedef AgentQuotaBucket = AgyQuotaBucket;
+typedef AgentQuotaGroup = AgyQuotaGroup;
+typedef AgentQuotaSnapshot = AgyQuotaSnapshot;
+
+/// 官方余量额度中的单个周期桶（如 5 小时余量 / 每周余量 / 视频额度）。
 class AgyQuotaBucket {
   const AgyQuotaBucket({
     required this.id,
@@ -964,7 +983,9 @@ class AgyQuotaBucket {
     this.remainingFraction,
     this.remainingAmount,
     this.limitAmount,
+    this.unlimited = false,
     this.resetTime,
+    this.remainsMs,
   });
 
   final String id;
@@ -978,7 +999,13 @@ class AgyQuotaBucket {
   final double? remainingFraction;
   final double? remainingAmount;
   final double? limitAmount;
+
+  /// 当前周期是否不限量（如 MiniMax Token Plan `weekly_status == 3`）。
+  final bool unlimited;
   final DateTime? resetTime;
+
+  /// 服务端上报的剩余刷新毫秒数（与 `resetTime` 互为补充）。
+  final int? remainsMs;
 
   factory AgyQuotaBucket.fromJson(Object? raw) {
     final m = asMapOrEmpty(raw);
@@ -991,12 +1018,14 @@ class AgyQuotaBucket {
       remainingFraction: asNum(m['remainingFraction'] ?? m['remaining_fraction'])?.toDouble(),
       remainingAmount: asNum(m['remainingAmount'] ?? m['remaining_amount'])?.toDouble(),
       limitAmount: asNum(m['limitAmount'] ?? m['limit_amount'])?.toDouble(),
+      unlimited: m['unlimited'] == true,
       resetTime: rawReset == null ? null : DateTime.tryParse(rawReset)?.toLocal(),
+      remainsMs: asInt(m['remainsMs'] ?? m['remains_ms']),
     );
   }
 }
 
-/// 官方 `agy usage --json` 返回的模型分组（如 Gemini Models / Claude and GPT models）。
+/// 官方余量额度返回的模型分组（如 Gemini Models / Claude and GPT models / MiniMax Token Plan）。
 class AgyQuotaGroup {
   const AgyQuotaGroup({
     required this.name,
@@ -1018,11 +1047,13 @@ class AgyQuotaGroup {
   }
 }
 
-/// 官方 `agy usage --json` 余量额度快照。
+/// 多 Agent 官方余量额度快照（Antigravity / MiniMax Code）。
 class AgyQuotaSnapshot {
   const AgyQuotaSnapshot({
     required this.ok,
     required this.status,
+    this.agent = 'acp:agy',
+    this.source = '',
     this.fetchedAt = 0,
     this.cached = false,
     this.description = '',
@@ -1033,8 +1064,10 @@ class AgyQuotaSnapshot {
 
   final bool ok;
 
-  /// `ok` / `text` / `not-installed` / `not-signed-in` / `api-key-mode` / `version-unsupported` / `error`.
+  /// `ok` / `text` / `not-installed` / `not-signed-in` / `not-subscribed` / `api-key-mode` / `version-unsupported` / `unsupported` / `error`.
   final String status;
+  final String agent;
+  final String source;
   final int fetchedAt;
   final bool cached;
   final String description;
@@ -1049,6 +1082,8 @@ class AgyQuotaSnapshot {
     return AgyQuotaSnapshot(
       ok: m['ok'] == true,
       status: asString(m['status']) ?? (m['ok'] == true ? 'ok' : 'error'),
+      agent: asString(m['agent']) ?? 'acp:agy',
+      source: asString(m['source']) ?? '',
       fetchedAt: asInt(m['fetchedAt']) ?? 0,
       cached: m['cached'] == true,
       description: asString(m['description']) ?? '',

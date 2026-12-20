@@ -37,7 +37,6 @@ import '../../common/sheet_title_bar.dart';
 import '../../common/smooth_size.dart';
 import '../../ecosystem/agent_usage_ledger_card.dart';
 import '../../ecosystem/agy_quota_card.dart';
-import '../../features/feature_format.dart' show formatWhen;
 import '../../providers/provider_widgets.dart' show FormSmallButton;
 import '../../remote/agent_context_tuning_sheet.dart';
 import '../../settings/settings_widgets.dart' show InfoRow, SettingsTile;
@@ -171,8 +170,12 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
     ) {
       if (!now.$2 && !now.$3) {
         unawaited(_readUsage());
-        if (ref.read(agentChatProvider).backendId == 'acp:agy') {
+        final backendId = ref.read(agentChatProvider).backendId;
+        if (backendId == 'acp:agy') {
           ref.invalidate(agyQuotaProvider);
+        }
+        if (supportsAgentQuota(backendId)) {
+          ref.invalidate(agentQuotaProvider(backendId));
         }
       }
     });
@@ -283,9 +286,9 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
             ),
           ],
         ),
-        if (view.backendId == 'acp:agy') ...[
+        if (supportsAgentQuota(view.backendId)) ...[
           const SizedBox(height: 16),
-          AgyQuotaCard(inset: widget.inset),
+          AgentQuotaCard(backendId: view.backendId, inset: widget.inset),
         ],
         if (transcript.rateLimits.isNotEmpty) ...[
           const SizedBox(height: 16),
@@ -602,8 +605,7 @@ class _SessionTokenCard extends StatelessWidget {
   }
 }
 
-/// 「5 小时            86% · 重置于 今天 18:00」 over a thin bar; from 80% on
-/// the bar and the figure turn the warning tone.
+/// 「5 小时         剩余 14% · 已用 86%」+ 剩余进度条 + 「2小时15分后刷新 · 今天 18:00」
 class _LimitRow extends StatelessWidget {
   const _LimitRow({required this.window});
 
@@ -615,11 +617,12 @@ class _LimitRow extends StatelessWidget {
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
     final used = window.utilization.clamp(0.0, 1.0);
-    final high = used >= 0.8;
-    final detail = [
-      formatPercent(used),
-      if (window.resetsAt case final at?) l10n.agentControlLimitResets(formatWhen(at)),
-    ].join(' · ');
+    final remaining = (1.0 - used).clamp(0.0, 1.0);
+    final barColor = remaining < 0.15
+        ? dsh.danger
+        : (remaining < 0.35 ? dsh.warning : dsh.success);
+    final valueText = '剩余 ${formatPercent(remaining)} · 已用 ${formatPercent(used)}';
+    final resetLine = window.resetsAt == null ? null : formatQuotaResetLine(window.resetsAt!);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
       child: Column(
@@ -630,23 +633,40 @@ class _LimitRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
+              Text(
+                agentRateWindowLabel(l10n, window.name),
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurface),
+              ),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  agentRateWindowLabel(l10n, window.name),
-                  style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurface),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                detail,
-                style: AppType.tabular(
-                  theme.textTheme.bodySmall!.copyWith(color: high ? dsh.warning : theme.colorScheme.onSurfaceVariant),
+                  valueText,
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppType.tabular(
+                    theme.textTheme.bodySmall!.copyWith(
+                      color: remaining < 0.35 ? barColor : theme.colorScheme.onSurface,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          UsageBar(fraction: used, color: high ? dsh.warning : theme.colorScheme.primary),
+          UsageBar(fraction: remaining, color: barColor),
+          if (resetLine != null) ...[
+            const SizedBox(height: 5),
+            Text(
+              resetLine,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppType.tabular(
+                theme.textTheme.labelSmall!.copyWith(color: dsh.textTertiary),
+              ),
+            ),
+          ],
         ],
       ),
     );

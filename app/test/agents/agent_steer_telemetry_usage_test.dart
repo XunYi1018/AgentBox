@@ -13,7 +13,6 @@ import 'package:dsh_app/state/chat_state.dart' show SendMode;
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/ui/chat/agent/agent_docks.dart';
-import 'package:dsh_app/ui/chat/agent/agent_usage_sheet.dart';
 import 'package:dsh_app/ui/chat/run_info.dart' show speedFigure, tracesTokensPerSecond;
 import 'package:dsh_app/ui/chat/turn_summary.dart' show sessionChangesOf;
 import 'package:dsh_app/ui/ecosystem/agent_usage_ledger_card.dart';
@@ -637,6 +636,103 @@ void main() {
       expect(find.text('Antigravity'), findsOneWidget);
       expect(find.text('MiniMax Code'), findsOneWidget);
       expect(find.textContaining('缓存 72%'), findsOneWidget);
+      expect(find.textContaining('后刷新'), findsWidgets);
+    });
+
+    test('formatRefreshCountdown 精确格式化多档剩余刷新倒计时', () {
+      final base = DateTime(2026, 12, 21, 2, 0, 0);
+      expect(formatRefreshCountdown(base.add(const Duration(days: 6, hours: 9)), now: base), '6天9小时后刷新');
+      expect(formatRefreshCountdown(base.add(const Duration(hours: 2, minutes: 53)), now: base), '2小时53分后刷新');
+      expect(formatRefreshCountdown(base.add(const Duration(minutes: 18)), now: base), '18分钟后刷新');
+      expect(formatRefreshCountdown(base.add(const Duration(seconds: 30)), now: base), '即将刷新');
+      expect(formatRefreshCountdown(base.subtract(const Duration(seconds: 5)), now: base), '已到刷新时间');
+    });
+
+    testWidgets('MiniMax Code 展示官方余量卡片（含不限量与刷新倒计时）且 Claude/Codex 限额展示剩余比例与刷新倒计时', (tester) async {
+      final futureReset = DateTime.now().add(const Duration(hours: 2, minutes: 45));
+      final futureWeekly = DateTime.now().add(const Duration(days: 6, hours: 10));
+      final mmView = AgentChatView(
+        backendId: 'acp:mcode',
+        transcript: AgentTranscript()
+          ..reset([
+            {'type': 'session.ready', 'model': 'minimax/DeepSeek-Flash', 'contextWindow': 1000000},
+            {
+              'type': 'rate-limit',
+              'info': {
+                'windows': [
+                  {'name': 'five_hour', 'utilization': 0.86, 'resetsAt': futureReset.millisecondsSinceEpoch},
+                ],
+              },
+            },
+          ]),
+        session: const AgentLiveSession(
+          key: 'acp:mcode/s2',
+          backendId: 'acp:mcode',
+          sessionId: 's2',
+          cwd: '/root/workspace',
+          status: 'idle',
+        ),
+        capabilities: const AgentSessionCapabilities(queues: true, steer: true),
+      );
+      final mmQuota = AgyQuotaSnapshot(
+        ok: true,
+        agent: 'acp:mcode',
+        source: 'minimax coding_plan/remains',
+        status: 'ok',
+        fetchedAt: DateTime.now().millisecondsSinceEpoch,
+        groups: [
+          AgyQuotaGroup(
+            name: 'MiniMax Token Plan',
+            description: 'MiniMax Coding / Token Plan 通用模型额度',
+            buckets: [
+              AgyQuotaBucket(
+                id: 'mcode-5h',
+                name: 'Five Hour Limit Remaining',
+                window: '5h',
+                remainingFraction: 0.85,
+                resetTime: futureReset,
+              ),
+              AgyQuotaBucket(
+                id: 'mcode-weekly',
+                name: 'Weekly Limit Remaining',
+                window: 'weekly',
+                remainingFraction: 1.0,
+                unlimited: true,
+                resetTime: futureWeekly,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          const AgentConversationPanel(),
+          overrides: [
+            agentChatProvider.overrideWith(() => _FakeChatController(mmView)),
+            agentUsageStatsProvider.overrideWith((ref) async => const AgentUsageStatsSnapshot()),
+            agentQuotaProvider('acp:mcode').overrideWith((ref) async => mmQuota),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 概览页同时展示 MiniMax 余量概览行（含倒计时）与 rate-limit 剩余比例
+      expect(find.byKey(const ValueKey('agent-overview-quota')), findsOneWidget);
+      expect(find.text('MiniMax 余量额度'), findsOneWidget);
+      expect(find.textContaining('5h 剩余 85%'), findsOneWidget);
+      expect(find.textContaining('剩余 14%'), findsOneWidget);
+
+      // 切到「用量」标签页验证 MiniMax 卡片与刷新倒计时
+      await tester.tap(find.byKey(const ValueKey('agent-pane-usage')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('agent-quota-card-acp:mcode')), findsOneWidget);
+      expect(find.text('MiniMax Token Plan'), findsOneWidget);
+      expect(find.text('剩余 85%'), findsOneWidget);
+      expect(find.text('不限量'), findsOneWidget);
+      expect(find.textContaining('后刷新'), findsWidgets);
+      expect(find.textContaining('剩余 14% · 已用 86%'), findsOneWidget);
     });
   });
 }

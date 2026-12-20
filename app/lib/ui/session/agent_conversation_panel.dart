@@ -667,8 +667,9 @@ class _Basics extends ConsumerWidget {
     final backendInfo = ref.watch(
       agentBackendsProvider.select((s) => s.value?.backends.where((b) => b.id == view.backendId).firstOrNull),
     );
-    final agyQuotaSummary = view.backendId == 'acp:agy'
-        ? agyQuotaCompactSummary(ref.watch(agyQuotaProvider).value)
+    final hasOfficialQuota = supportsAgentQuota(view.backendId);
+    final officialQuotaSummary = hasOfficialQuota
+        ? agentQuotaCompactSummary(ref.watch(agentQuotaProvider(view.backendId)).value)
         : null;
     VoidCallback sheet(Future<void> Function(BuildContext context) show) =>
         () => unawaited(show(context));
@@ -738,12 +739,12 @@ class _Basics extends ConsumerWidget {
                 value: mode ?? l10n.commonDefault,
                 onTap: modeOptions.isNotEmpty ? sheet(showAgentModeSheet) : null,
               ),
-            if (view.backendId == 'acp:agy')
+            if (hasOfficialQuota)
               setting(
-                key: const ValueKey('agent-overview-agy-quota'),
+                key: ValueKey(view.backendId == 'acp:agy' ? 'agent-overview-agy-quota' : 'agent-overview-quota'),
                 icon: AppIcons.chart,
-                title: 'Antigravity 余量额度',
-                value: agyQuotaSummary ?? '点击查看',
+                title: agentQuotaTitle(view.backendId),
+                value: officialQuotaSummary ?? '点击查看',
                 onTap: sheet(showAgentUsageSheet),
               ),
             if (limit != null)
@@ -751,7 +752,10 @@ class _Basics extends ConsumerWidget {
                 key: const ValueKey('agent-overview-limits'),
                 icon: AppIcons.chart,
                 title: l10n.agentControlLimits,
-                value: '${agentRateWindowLabel(l10n, limit.name)} ${formatPercent(limit.utilization.clamp(0.0, 1.0))}',
+                value: [
+                  '${agentRateWindowLabel(l10n, limit.name)} 剩余 ${formatPercent((1.0 - limit.utilization).clamp(0.0, 1.0))}',
+                  if (limit.resetsAt case final at?) formatRefreshCountdown(at),
+                ].join(' · '),
                 onTap: sheet(showAgentUsageSheet),
               ),
             if (cost != null)

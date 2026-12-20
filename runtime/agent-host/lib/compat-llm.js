@@ -83,12 +83,13 @@ export function createCompatLlmRoutes({ getHub, send, readJson, error }) {
     const explicit = raw.startsWith(AGENT_PREFIX) ? raw.slice(AGENT_PREFIX.length).trim() : '';
     if (explicit && explicit !== 'auto') return explicit;
     const snap = await hub.listSnapshot({ mode: 'fast' }).catch(() => null);
-    const list = snap?.backends ?? [];
+    // 自动选择严禁将酒馆/伙伴小屋角色扮演流量默认路由至 Antigravity OAuth（仅允许用户显式手动指定）。
+    const list = (snap?.backends ?? []).filter(b => b.id !== 'acp:agy');
     const ready = list.find(b => b.installed && !b.signInMissing);
     if (ready) return ready.id;
     const installed = list.find(b => b.installed);
     if (installed) return installed.id;
-    return explicit || 'acp:agy';
+    return 'acp:dsh';
   }
 
   return {

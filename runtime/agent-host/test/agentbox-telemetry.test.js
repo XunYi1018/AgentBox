@@ -21,12 +21,18 @@ import {
   mergeNormalizedUsage,
   normalizeAcpPromptUsage,
   parseAgyUsageJson,
+  parseMcodeRemainsJson,
+  queryAgentQuota,
   queryAgyQuota,
+  queryMcodeQuota,
   queryUsageStats,
+  readMcodeAuthToken,
   resolveEffectiveDecodingMs,
   sendNativeAcpSteer,
 } from '../lib/agentbox-telemetry.js';
 import { AgentHub } from '../lib/agents/hub.js';
+import { createCompatLlmRoutes } from '../lib/compat-llm.js';
+import { wrapBuiltinMcpProvider } from '../lib/ecosystem.js';
 
 test('官方运行中插话路由：Antigravity 走官方并发 session/prompt 且严禁自定义 RPC', async () => {
   assert.equal(acpSteerMode('agy'), 'agy-prompt');
@@ -661,6 +667,134 @@ rl.on('line', line => {
   } finally {
     unsub();
     await session.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('MiniMax Code 官方 Token Plan 余量额度解析、只读凭证加载与刷新倒计时计算', async () => {
+  const now = Date.UTC(2026, 11, 20, 18, 0, 0); // 2026-12-20T18:00:00Z
+  const raw = {
+    model_remains: [
+      {
+        model_name: 'general',
+        start_time: now - 7_200_000,
+        end_time: now + 10_380_000, // 2h53m 后刷新
+        remains_time: 10_380_000,
+        current_interval_status: 1,
+        current_interval_remaining_percent: 85,
+        weekly_end_time: now + 597_600_000,
+        weekly_remains_time: 597_600_000,
+        current_weekly_status: 3, // 不限量
+        current_weekly_remaining_percent: 100,
+      },
+      {
+        model_name: 'video',
+        end_time: now + 3_600_000,
+        remains_time: 3_600_000,
+        current_interval_status: 1,
+        current_interval_total_count: 10,
+        current_interval_usage_count: 7,
+      },
+    ],
+    base_resp: { status_code: 0, status_msg: 'success' },
+  };
+  const parsed = parseMcodeRemainsJson(raw, { now, region: 'cn' });
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.agent, 'acp:mcode');
+  assert.equal(parsed.groups.length, 2);
+  const tp = parsed.groups[0];
+  assert.equal(tp.name, 'MiniMax Token Plan');
+  assert.equal(tp.buckets.length, 2);
+  assert.equal(tp.buckets[0].window, '5h');
+  assert.equal(tp.buckets[0].remainingFraction, 0.85);
+  assert.equal(tp.buckets[0].unlimited, false);
+  assert.equal(tp.buckets[0].remainsMs, 10_380_000);
+  assert.equal(tp.buckets[0].resetTime, new Date(now + 10_380_000).toISOString());
+  assert.equal(tp.buckets[1].window, 'weekly');
+  assert.equal(tp.buckets[1].unlimited, true);
+  assert.equal(parsed.groups[1].buckets[0].remainingAmount, 7);
+  assert.equal(parsed.groups[1].buckets[0].limitAmount, 10);
+
+  // 验证只读读取 ~/.minimax/auth/prod/cn/mcode-public/auth.json + queryAgentQuota 分发
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agentbox-mcode-auth-'));
+  try {
+    const nsDir = join(fakeHome, '.minimax', 'auth', 'prod', 'cn', 'mcode-public');
+    mkdirSync(nsDir, { recursive: true });
+    writeFileSync(join(nsDir, 'auth-state.json'), JSON.stringify({
+      schemaVersion: 2,
+      status: 'authenticated',
+      region: 'cn',
+      expiresAtMs: Date.now() + 3_600_000,
+    }), 'utf8');
+    writeFileSync(join(nsDir, 'auth.json'), JSON.stringify({
+      schemaVersion: 1,
+      records: { 'com.minimax.mcode.oauth.prod.cn\0abc': JSON.stringify({ accessToken: 'tok-test-123', expiresAtMs: Date.now() + 3_600_000 }) },
+    }), 'utf8');
+
+    const auth = readMcodeAuthToken({ homeDir: fakeHome, env: {} });
+    assert.equal(auth.token, 'tok-test-123');
+    assert.equal(auth.region, 'cn');
+    assert.equal(auth.expired, false);
+
+    let calledUrl = '';
+    let calledAuth = '';
+    const live = await queryAgentQuota('acp:mcode', {
+      homeDir: fakeHome,
+      env: {},
+      fetchFn: async (u, init) => {
+        calledUrl = String(u);
+        calledAuth = init?.headers?.Authorization || '';
+        return { ok: true, status: 200, json: async () => raw };
+      },
+    });
+    assert.ok(calledUrl.startsWith('https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains'));
+    assert.equal(calledAuth, 'Bearer tok-test-123');
+    assert.equal(live.ok, true);
+    assert.equal(live.groups[0].buckets[0].remainingFraction, 0.85);
+    assert.equal(live.groups[0].buckets[1].unlimited, true);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity 纯官方桥梁隔离：内置 phone MCP 对 acp:agy 零注入 & 酒馆 auto 不默认选 acp:agy', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentbox-agy-guard-'));
+  try {
+    const wrapped = wrapBuiltinMcpProvider(dir, async () => [{ name: 'phone', command: 'node', args: ['relay.cjs'] }]);
+    const forAgy = await wrapped('/work', 'k1', 'acp:agy');
+    const forMcode = await wrapped('/work', 'k2', 'acp:mcode');
+    assert.deepEqual(forAgy, [], 'Antigravity 不得自动注入宿主内置 phone MCP');
+    assert.equal(forMcode.length, 1);
+
+    // 验证酒馆 compat-llm auto 选择跳过 acp:agy
+    let openedBackend = null;
+    const fakeHub = {
+      async listSnapshot() {
+        return {
+          backends: [
+            { id: 'acp:agy', installed: true, signInMissing: false },
+            { id: 'acp:mcode', installed: true, signInMissing: false },
+          ],
+        };
+      },
+      async start(opts) {
+        openedBackend = opts.backendId;
+        throw new Error('stop-after-select');
+      },
+    };
+    let statusCode = 0;
+    const routes = createCompatLlmRoutes({
+      getHub: () => fakeHub,
+      send: (_res, code) => { statusCode = code; },
+      readJson: async () => ({ model: 'auto', stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+      error: (_res, code) => { statusCode = code; },
+    });
+    const fakeReq = { method: 'POST', once() {} };
+    const fakeRes = { writableEnded: false, destroyed: false, setHeader() {}, writeHead() {}, write() {}, end() {} };
+    await routes.handle(fakeReq, fakeRes, '/dsh-go/v1/compat/v1/chat/completions');
+    assert.equal(openedBackend, 'acp:mcode', 'auto 模式应跳过 acp:agy 并优先选择其他已登录 Agent');
+    assert.ok(statusCode >= 400);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

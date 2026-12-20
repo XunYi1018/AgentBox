@@ -575,7 +575,8 @@ function createRemoteControlManager(dataRoot, getEnv) {
   let dangerouslySkip = true;
 
   const statePath = join(dataRoot, 'remote-control.json');
-  const logFile = join(home(), '.gemini', 'antigravity-cli', 'log', 'agentbox-remote.log');
+  // 日志存于 AgentBox 自身数据目录，对 ~/.gemini/antigravity-cli/ 保持严格零写入。
+  const logFile = join(dataRoot, 'agy-remote-control.log');
 
   async function isPidRemoteControl(pid) {
     if (!pid || pid <= 1) return false;

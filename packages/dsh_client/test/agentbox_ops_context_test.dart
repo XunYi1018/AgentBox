@@ -110,6 +110,46 @@ void main() {
               },
             ],
           }));
+      } else if (req.uri.path == '/dsh-go/v1/ecosystem/agent-quota') {
+        seenBackend = req.uri.queryParameters['agent'];
+        seenCheckLatest = req.uri.queryParameters['refresh'];
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'ok': true,
+            'agent': seenBackend ?? 'acp:mcode',
+            'source': 'minimax coding_plan/remains',
+            'status': 'ok',
+            'fetchedAt': 1797785000000,
+            'cached': false,
+            'groups': [
+              {
+                'name': 'MiniMax Token Plan',
+                'description': 'MiniMax Coding / Token Plan 通用模型额度',
+                'buckets': [
+                  {
+                    'id': 'mcode-5h',
+                    'name': 'Five Hour Limit Remaining',
+                    'window': '5h',
+                    'remainingFraction': 0.85,
+                    'unlimited': false,
+                    'resetTime': '2026-12-20T21:00:00Z',
+                    'remainsMs': 10380000,
+                  },
+                  {
+                    'id': 'mcode-weekly',
+                    'name': 'Weekly Limit Remaining',
+                    'window': 'weekly',
+                    'remainingFraction': 1.0,
+                    'unlimited': true,
+                    'resetTime': '2026-12-27T16:00:00Z',
+                    'remainsMs': 597600000,
+                  },
+                ],
+              },
+            ],
+          }));
       } else {
         req.response
           ..statusCode = 404
@@ -172,5 +212,15 @@ void main() {
     expect(quota.groups.single.name, 'Gemini Models');
     expect(quota.groups.single.buckets.first.remainingFraction, closeTo(0.56, 0.001));
     expect(quota.groups.single.buckets.first.resetTime, isNotNull);
+
+    final mmQuota = await client.getAgentQuota('acp:mcode', refresh: true);
+    expect(seenPath, '/dsh-go/v1/ecosystem/agent-quota');
+    expect(seenBackend, 'acp:mcode');
+    expect(seenCheckLatest, '1');
+    expect(mmQuota.ok, isTrue);
+    expect(mmQuota.agent, 'acp:mcode');
+    expect(mmQuota.groups.single.buckets[0].remainingFraction, closeTo(0.85, 0.001));
+    expect(mmQuota.groups.single.buckets[0].remainsMs, 10380000);
+    expect(mmQuota.groups.single.buckets[1].unlimited, isTrue);
   });
 }

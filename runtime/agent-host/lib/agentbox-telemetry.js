@@ -809,6 +809,8 @@ export function parseAgyUsageJson(stdout, stderr = '') {
       const remAmt = asNonNegNum(bObj.remaining_amount ?? bObj.remainingAmount);
       const limAmt = asNonNegNum(bObj.limit_amount ?? bObj.limitAmount);
       const resetTime = asStr(bObj.reset_time ?? bObj.resetTime) ?? null;
+      const resetMs = resetTime ? Date.parse(resetTime) : NaN;
+      const remainsMs = Number.isFinite(resetMs) ? Math.max(0, resetMs - Date.now()) : null;
       buckets.push({
         id: asStr(bObj.id) ?? `${groups.length}-${buckets.length}`,
         name: asStr(bObj.name) ?? asStr(bObj.window) ?? 'Limit',
@@ -817,7 +819,9 @@ export function parseAgyUsageJson(stdout, stderr = '') {
         remainingFraction: frac !== undefined ? Math.max(0, Math.min(1, frac)) : null,
         remainingAmount: remAmt ?? null,
         limitAmount: limAmt ?? null,
+        unlimited: bObj.unlimited === true,
         resetTime,
+        remainsMs,
       });
     }
     // 展示顺序：5h 短窗优先于 weekly 长窗
@@ -837,6 +841,8 @@ export function parseAgyUsageJson(stdout, stderr = '') {
   if (groups.length === 0 && /api\s*key|aistudio/iu.test(summaryText)) {
     return {
       ok: false,
+      agent: 'acp:agy',
+      source: 'agy usage --json',
       status: 'api-key-mode',
       description,
       summaryText,
@@ -846,6 +852,8 @@ export function parseAgyUsageJson(stdout, stderr = '') {
   }
   return {
     ok: true,
+    agent: 'acp:agy',
+    source: 'agy usage --json',
     status: 'ok',
     description,
     summaryText,
@@ -870,6 +878,8 @@ export async function queryAgyQuota({ env = process.env, refresh = false, agyBin
     if (!bin) {
       return {
         ok: false,
+        agent: 'acp:agy',
+        source: 'agy usage --json',
         status: 'not-installed',
         fetchedAt: Date.now(),
         cached: false,
@@ -888,6 +898,8 @@ export async function queryAgyQuota({ env = process.env, refresh = false, agyBin
       });
       const parsed = parseAgyUsageJson(stdout, stderr);
       const payload = {
+        agent: 'acp:agy',
+        source: 'agy usage --json',
         ...parsed,
         fetchedAt: Date.now(),
         cached: false,
@@ -901,7 +913,7 @@ export async function queryAgyQuota({ env = process.env, refresh = false, agyBin
       const stderr = String(err?.stderr ?? err?.message ?? '');
       if (stdout.trim().startsWith('{')) {
         const parsed = parseAgyUsageJson(stdout, stderr);
-        return { ...parsed, fetchedAt: Date.now(), cached: false };
+        return { agent: 'acp:agy', source: 'agy usage --json', ...parsed, fetchedAt: Date.now(), cached: false };
       }
       let status = 'error';
       let errorMsg = (stderr || '执行 agy usage --json 失败').trim();
@@ -916,6 +928,8 @@ export async function queryAgyQuota({ env = process.env, refresh = false, agyBin
       }
       return {
         ok: false,
+        agent: 'acp:agy',
+        source: 'agy usage --json',
         status,
         fetchedAt: Date.now(),
         cached: false,
@@ -935,9 +949,369 @@ export async function queryAgyQuota({ env = process.env, refresh = false, agyBin
   return promise;
 }
 
+// ── 3.9 MiniMax Code 官方 Token Plan 余量额度查询 ─────────────────────────────
+
+const MCODE_QUOTA_TTL_MS = 45_000;
+const MCODE_REMAINS_BASE = {
+  cn: 'https://www.minimaxi.com',
+  en: 'https://platform.minimax.io',
+};
+let mcodeQuotaCache = null; // { at, payload }
+let mcodeQuotaInFlight = null;
+
+/**
+ * 严格只读读取 MiniMax Code 本地 OAuth 登录态（`~/.minimax/auth/prod/{cn,en}/mcode-public/auth.json`），
+ * 不做任何写入、刷新或文件改动；未登录 OAuth 时尝试回退至环境变量 `MINIMAX_API_KEY`。
+ */
+export function readMcodeAuthToken({ homeDir, env = process.env } = {}) {
+  const root = join(resolveUserHome(homeDir), '.minimax', 'auth', 'prod');
+  const candidates = [];
+  for (const region of ['cn', 'en']) {
+    const nsDir = join(root, region, 'mcode-public');
+    const statePath = join(nsDir, 'auth-state.json');
+    const credPath = join(nsDir, 'auth.json');
+    if (!existsSync(credPath)) continue;
+    let state = null;
+    try { state = JSON.parse(readFileSync(statePath, 'utf8')); } catch { /* ignore */ }
+    if (state?.status && state.status !== 'authenticated' && state.status !== 'refreshing') continue;
+    let creds = null;
+    try { creds = JSON.parse(readFileSync(credPath, 'utf8')); } catch { continue; }
+    const records = asObj(creds?.records);
+    if (!records) continue;
+    for (const val of Object.values(records)) {
+      let rec = null;
+      if (typeof val === 'string') {
+        try { rec = JSON.parse(val); } catch { /* ignore */ }
+      } else {
+        rec = asObj(val);
+      }
+      const token = asStr(rec?.accessToken ?? rec?.access_token);
+      if (!token) continue;
+      const expiresAtMs = asNonNegNum(rec?.expiresAtMs ?? state?.expiresAtMs) ?? 0;
+      candidates.push({
+        token,
+        region: asStr(state?.region) === 'en' ? 'en' : region,
+        expiresAtMs,
+        source: 'oauth',
+      });
+    }
+  }
+  if (candidates.length > 0) {
+    // 优先选择尚未过期且有效期最新的 OAuth 会话（cn 与 en 同在时优先有效者）
+    const now = Date.now();
+    candidates.sort((a, b) => {
+      const aValid = a.expiresAtMs === 0 || a.expiresAtMs > now ? 1 : 0;
+      const bValid = b.expiresAtMs === 0 || b.expiresAtMs > now ? 1 : 0;
+      if (aValid !== bValid) return bValid - aValid;
+      return b.expiresAtMs - a.expiresAtMs;
+    });
+    const best = candidates[0];
+    return { ...best, expired: best.expiresAtMs > 0 && best.expiresAtMs <= now };
+  }
+  const apiKey = asStr(env?.MINIMAX_API_KEY);
+  if (apiKey) {
+    const region = /minimax\.io/iu.test(String(env?.MINIMAX_BASE_URL ?? '')) ? 'en' : 'cn';
+    return { token: apiKey, region, expiresAtMs: 0, expired: false, source: 'api-key' };
+  }
+  return null;
+}
+
+/**
+ * 解析 MiniMax 官方 `/v1/api/openplatform/coding_plan/remains` 响应，
+ * 口径与官方 `@minimax-ai/code` 的 `Gi()` / `bh()` 完全一致。
+ */
+export function parseMcodeRemainsJson(raw, { now = Date.now(), region = 'cn' } = {}) {
+  const obj = typeof raw === 'string'
+    ? (() => { try { return JSON.parse(raw); } catch { return null; } })()
+    : asObj(raw);
+  if (!obj) {
+    return {
+      ok: false,
+      agent: 'acp:mcode',
+      source: 'minimax coding_plan/remains',
+      status: 'error',
+      description: '',
+      summaryText: '',
+      groups: [],
+      error: 'MiniMax 余量接口返回格式异常',
+    };
+  }
+  const baseResp = asObj(obj.base_resp);
+  if (typeof baseResp?.status_code === 'number' && baseResp.status_code !== 0) {
+    const msg = asStr(baseResp.status_msg) ?? `MiniMax 接口返回错误码 ${baseResp.status_code}`;
+    const isAuth = baseResp.status_code === 1004 || /auth|token|login|expired|invalid/iu.test(msg);
+    return {
+      ok: false,
+      agent: 'acp:mcode',
+      source: 'minimax coding_plan/remains',
+      status: isAuth ? 'not-signed-in' : 'error',
+      description: '',
+      summaryText: '',
+      groups: [],
+      error: isAuth ? 'MiniMax 登录已过期，请重新登录 MiniMax Code。' : msg,
+    };
+  }
+
+  const data = asObj(obj.data) ?? obj;
+  const rows = (Array.isArray(data.model_remains) ? data.model_remains : []).map(asObj).filter(Boolean);
+  if (rows.length === 0) {
+    return {
+      ok: false,
+      agent: 'acp:mcode',
+      source: 'minimax coding_plan/remains',
+      status: 'not-subscribed',
+      description: '',
+      summaryText: '',
+      groups: [],
+      error: '当前 MiniMax 账号暂无 Token Plan / Coding Plan 套餐余量数据。',
+    };
+  }
+
+  const buildWindowBucket = (row, kind) => {
+    const prefix = kind === 'interval' ? 'current_interval' : 'current_weekly';
+    const unlimited = asNonNegInt(row[`${prefix}_status`]) === 3;
+    const pctRaw = asNonNegNum(row[`${prefix}_remaining_percent`]);
+    const total = asNonNegNum(row[`${prefix}_total_count`]);
+    const usage = asNonNegNum(row[`${prefix}_usage_count`]);
+    let frac = null;
+    if (unlimited) {
+      frac = 1;
+    } else if (pctRaw !== undefined) {
+      frac = Math.max(0, Math.min(1, pctRaw / 100));
+    } else if (total !== undefined && total > 0 && usage !== undefined) {
+      // 官方 @minimax-ai/code 中 usage_count 实际语义为当前周期剩余计数（与 Gi() 一致）
+      frac = Math.max(0, Math.min(1, usage / total));
+    }
+    const endMs = asNonNegNum(row[kind === 'interval' ? 'end_time' : 'weekly_end_time']);
+    const remMsRaw = asNonNegNum(row[kind === 'interval' ? 'remains_time' : 'weekly_remains_time']);
+    let resetTime = null;
+    let remainsMs = null;
+    if (endMs !== undefined && endMs > 0) {
+      resetTime = new Date(endMs).toISOString();
+      remainsMs = remMsRaw !== undefined ? Math.round(remMsRaw) : Math.max(0, Math.round(endMs - now));
+    } else if (remMsRaw !== undefined && remMsRaw >= 0) {
+      remainsMs = Math.round(remMsRaw);
+      resetTime = new Date(now + remainsMs).toISOString();
+    }
+    if (!unlimited && frac === null) return null;
+    return {
+      id: kind === 'interval' ? 'mcode-5h' : 'mcode-weekly',
+      name: kind === 'interval' ? 'Five Hour Limit Remaining' : 'Weekly Limit Remaining',
+      description: '',
+      window: kind === 'interval' ? '5h' : 'weekly',
+      remainingFraction: frac,
+      remainingAmount: !unlimited && total && total > 0 && usage !== undefined ? usage : null,
+      limitAmount: !unlimited && total && total > 0 ? total : null,
+      unlimited,
+      resetTime,
+      remainsMs,
+    };
+  };
+
+  const groups = [];
+  const general = rows.find(r => (asStr(r.model_name) ?? '').toLowerCase() === 'general')
+    ?? rows.find(r => !/video/iu.test(asStr(r.model_name) ?? ''))
+    ?? rows[0];
+  if (general) {
+    const buckets = [
+      buildWindowBucket(general, 'interval'),
+      buildWindowBucket(general, 'weekly'),
+    ].filter(Boolean);
+    if (buckets.length > 0) {
+      groups.push({
+        name: 'MiniMax Token Plan',
+        description: region === 'en' ? 'MiniMax Global Coding Plan' : 'MiniMax Coding / Token Plan 通用模型额度',
+        buckets,
+      });
+    }
+  }
+
+  const videoRow = rows.find(r => /video/iu.test(asStr(r.model_name) ?? '') && (asNonNegNum(r.current_interval_total_count) ?? 0) > 0);
+  if (videoRow) {
+    const unlimited = asNonNegInt(videoRow.current_interval_status) === 3;
+    const total = asNonNegNum(videoRow.current_interval_total_count) ?? 0;
+    const rem = asNonNegNum(videoRow.current_interval_usage_count) ?? 0;
+    const endMs = asNonNegNum(videoRow.end_time);
+    const remMsRaw = asNonNegNum(videoRow.remains_time);
+    const resetTime = endMs && endMs > 0
+      ? new Date(endMs).toISOString()
+      : (remMsRaw !== undefined ? new Date(now + remMsRaw).toISOString() : null);
+    const remainsMs = remMsRaw !== undefined
+      ? Math.round(remMsRaw)
+      : (endMs && endMs > 0 ? Math.max(0, Math.round(endMs - now)) : null);
+    groups.push({
+      name: 'MiniMax 视频模型',
+      description: '视频生成周期次数额度',
+      buckets: [{
+        id: 'mcode-video',
+        name: 'Video Limit Remaining',
+        description: '',
+        window: 'daily',
+        remainingFraction: unlimited ? 1 : (total > 0 ? Math.max(0, Math.min(1, rem / total)) : null),
+        remainingAmount: unlimited ? null : rem,
+        limitAmount: unlimited ? null : total,
+        unlimited,
+        resetTime,
+        remainsMs,
+      }],
+    });
+  }
+
+  return {
+    ok: groups.length > 0,
+    agent: 'acp:mcode',
+    source: 'minimax coding_plan/remains',
+    status: groups.length > 0 ? 'ok' : 'not-subscribed',
+    description: '',
+    summaryText: '',
+    groups,
+    ...(groups.length === 0 ? { error: '暂未获取到 MiniMax 可用周期额度' } : {}),
+  };
+}
+
+/**
+ * 通过 MiniMax 官方 OpenPlatform `/v1/api/openplatform/coding_plan/remains` 查询 MiniMax Code 余量额度。
+ */
+export async function queryMcodeQuota({ env = process.env, homeDir, refresh = false, fetchFn } = {}) {
+  const now = Date.now();
+  if (!refresh && !fetchFn && mcodeQuotaCache && now - mcodeQuotaCache.at < MCODE_QUOTA_TTL_MS) {
+    return { ...mcodeQuotaCache.payload, cached: true };
+  }
+  if (!refresh && !fetchFn && mcodeQuotaInFlight) {
+    return mcodeQuotaInFlight;
+  }
+
+  const run = async () => {
+    const auth = readMcodeAuthToken({ homeDir, env });
+    if (!auth) {
+      return {
+        ok: false,
+        agent: 'acp:mcode',
+        source: 'minimax coding_plan/remains',
+        status: 'not-signed-in',
+        fetchedAt: Date.now(),
+        cached: false,
+        description: '',
+        summaryText: '',
+        groups: [],
+        error: '尚未登录 MiniMax Code 账号，请先完成登录以查看套餐余量。',
+      };
+    }
+    if (auth.expired) {
+      return {
+        ok: false,
+        agent: 'acp:mcode',
+        source: 'minimax coding_plan/remains',
+        status: 'not-signed-in',
+        fetchedAt: Date.now(),
+        cached: false,
+        description: '',
+        summaryText: '',
+        groups: [],
+        error: 'MiniMax Code 登录凭证已过期，请发一条消息自动续期或重新登录。',
+      };
+    }
+    const base = MCODE_REMAINS_BASE[auth.region] ?? MCODE_REMAINS_BASE.cn;
+    const url = new URL('/v1/api/openplatform/coding_plan/remains', base);
+    url.searchParams.set('business', 'Agent');
+    url.searchParams.set('device_platform', 'mcode');
+    const runner = fetchFn ?? fetch;
+    try {
+      const res = await runner(url.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${auth.token}`,
+        },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          agent: 'acp:mcode',
+          source: 'minimax coding_plan/remains',
+          status: 'not-signed-in',
+          fetchedAt: Date.now(),
+          cached: false,
+          description: '',
+          summaryText: '',
+          groups: [],
+          error: 'MiniMax Code 登录态已失效，请重新登录。',
+        };
+      }
+      if (!res.ok) {
+        return {
+          ok: false,
+          agent: 'acp:mcode',
+          source: 'minimax coding_plan/remains',
+          status: 'error',
+          fetchedAt: Date.now(),
+          cached: false,
+          description: '',
+          summaryText: '',
+          groups: [],
+          error: `查询 MiniMax 余量失败 (HTTP ${res.status})`,
+        };
+      }
+      const json = await res.json();
+      const parsed = parseMcodeRemainsJson(json, { now: Date.now(), region: auth.region });
+      const payload = { ...parsed, fetchedAt: Date.now(), cached: false };
+      if (!fetchFn && payload.ok) {
+        mcodeQuotaCache = { at: Date.now(), payload };
+      }
+      return payload;
+    } catch (err) {
+      return {
+        ok: false,
+        agent: 'acp:mcode',
+        source: 'minimax coding_plan/remains',
+        status: 'error',
+        fetchedAt: Date.now(),
+        cached: false,
+        description: '',
+        summaryText: '',
+        groups: [],
+        error: `查询 MiniMax 余量失败：${err?.message ?? err}`,
+      };
+    }
+  };
+
+  if (fetchFn) return run();
+  const promise = run().finally(() => {
+    if (mcodeQuotaInFlight === promise) mcodeQuotaInFlight = null;
+  });
+  mcodeQuotaInFlight = promise;
+  return promise;
+}
+
+/** 统一多 Agent 官方余量额度查询分发器（Antigravity + MiniMax Code）。 */
+export async function queryAgentQuota(agentId, opts = {}) {
+  const raw = String(agentId ?? '').trim().toLowerCase();
+  if (raw === 'acp:agy' || raw === 'agy' || raw === 'antigravity') {
+    return queryAgyQuota(opts);
+  }
+  if (raw === 'acp:mcode' || raw === 'mcode' || raw === 'minimax') {
+    return queryMcodeQuota(opts);
+  }
+  return {
+    ok: false,
+    agent: agentId || '',
+    source: '',
+    status: 'unsupported',
+    fetchedAt: Date.now(),
+    cached: false,
+    description: '',
+    summaryText: '',
+    groups: [],
+    error: `当前 Agent (${agentId || 'unknown'}) 暂无官方套餐余量查询接口。`,
+  };
+}
+
 export function resetAgyQuotaCacheForTesting() {
   agyQuotaCache = null;
   agyQuotaInFlight = null;
+  mcodeQuotaCache = null;
+  mcodeQuotaInFlight = null;
 }
 
 // ── 4. 跨 Agent 持久化用量统计账本 ───────────────────────────────────────────

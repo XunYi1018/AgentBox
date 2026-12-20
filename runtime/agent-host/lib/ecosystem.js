@@ -8,7 +8,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { queryAgyQuota, queryUsageStats, resetUsageStats } from './agentbox-telemetry.js';
+import { queryAgentQuota, queryAgyQuota, queryUsageStats, resetUsageStats } from './agentbox-telemetry.js';
 
 const execFileAsync = promisify(execFile);
 const MCODE_MARKET_TTL_MS = 6 * 60 * 60 * 1000;
@@ -940,13 +940,9 @@ async function removePlugin({ agent, id, env, dataRoot }) {
   if (!trimmed) throw new Error('plugin id is required');
 
   if (target === 'acp:agy') {
+    // 严格仅执行官方 `agy plugin uninstall`，不私自删除 ~/.gemini/config/plugins 目录。
     const r = await runCli('agy', ['plugin', 'uninstall', trimmed], { env, timeout: 60_000 });
-    if (!r.ok) {
-      const safeName = safePluginDirName(trimmed);
-      const localDir = safeName ? join(home(), '.gemini', 'config', 'plugins', safeName) : null;
-      if (localDir && existsSync(localDir)) await rm(localDir, { recursive: true, force: true });
-      else throw new Error((r.stderr || r.stdout || 'agy plugin uninstall failed').trim());
-    }
+    if (!r.ok) throw new Error((r.stderr || r.stdout || 'agy plugin uninstall failed').trim());
     return listAgyPlugins(env);
   }
 
@@ -1590,7 +1586,7 @@ export async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
         args: ['/opt/dsh-app/phone/relay.cjs'],
         enabled: ov.enabled !== false,
         lazy: ov.lazy === true,
-        agents: ['all'],
+        agents: ['acp:mcode', 'acp:dsh', 'acp:pi', 'claude', 'codex'],
         origin: 'builtin',
         originLabel: 'AgentBox 内置',
         toolsCount: runtimeToolsByRaw.get('phone') ?? 17,
@@ -1613,7 +1609,7 @@ export async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
         command: 'agent-host (internal)',
         enabled: ov.enabled !== false,
         lazy: ov.lazy === true,
-        agents: ['all'],
+        agents: ['acp:mcode', 'acp:dsh', 'acp:pi', 'claude', 'codex'],
         origin: 'builtin',
         originLabel: 'AgentBox 内置',
         toolsCount: runtimeToolsByRaw.get('peers') ?? 5,
@@ -1887,9 +1883,12 @@ export async function syncMcpToNativeAgents(serversMap) {
   return synced;
 }
 
-/** 过滤内置 MCP（如 phone / peers），尊重用户在 MCP 管理页中的启停/惰性开关。 */
+/** 过滤内置 MCP（如 phone / peers），尊重用户在 MCP 管理页中的启停开关；对 Antigravity 严格零自动注入。 */
 export function wrapBuiltinMcpProvider(dataRoot, provider) {
   return async (cwd, key, backendId) => {
+    const agentId = typeof backendId === 'string' ? backendId : key?.backend;
+    // Antigravity 保持纯官方 CLI 桥梁（session/new mcpServers 恒为空），绝不自动注入宿主内置 MCP。
+    if (agentId === 'acp:agy') return [];
     const list = await Promise.resolve(provider?.(cwd, key, backendId)).catch(() => []);
     if (!Array.isArray(list) || list.length === 0) return [];
     const overrides = await readJsonSafe(mcpBuiltinOverridesPath(dataRoot), {});
@@ -2144,7 +2143,14 @@ export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error,
           return true;
         }
 
-        // ── Antigravity 官方 CLI 余量额度查询（`agy usage --json`）──
+        // ── 多 Agent 官方余量额度查询（Antigravity `agy usage --json` + MiniMax Code `coding_plan/remains`）──
+        if (sub === '/agent-quota' && req.method === 'GET') {
+          const agent = url.searchParams.get('agent') || 'acp:agy';
+          const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+          const env = await getEnv();
+          send(res, 200, await queryAgentQuota(agent, { env, refresh }));
+          return true;
+        }
         if (sub === '/agy-quota' && req.method === 'GET') {
           const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
           const env = await getEnv();
