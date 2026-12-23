@@ -21,6 +21,8 @@ Flutter 的 `MethodChannel` 即使 iOS 未注册同名通道也能编译通过�
 | `dsh/phone/trace` | 手机操控按步计时的导出，只在 Android 开发者选项里 | iOS 没有同一套原生手机操控，暂不移植 |
 | `dsh/phone/operator` | 手机快档仅接 Android；`app.dart` 只在 `Platform.isAndroid` 时挂载桥，iOS 目录不发布 `task` | 本轮不移植，无需注册占位通道 |
 | `dsh/phone/settings_observing` | Android 手机设置页状态轮询租约（`operatingSystemProvider == 'android'` 门控）；离开设置页时暂停 2s 轮询 | iOS 没有同一套原生手机操控，无需移植 |
+| `dsh/phone/skydive` | Android Skydive 实时视觉控屏实验通道（`operatingSystemProvider == 'android'` 门控）；iOS 不展示入口且不调用 | iOS 暂无同类原生控屏采集/注入链路，暂不移植 |
+| `dsh/phone/skydive/events` | Android Skydive 实时遥测、动作与安全熔断事件流；iOS 不订阅 | 随 `dsh/phone/skydive` 一并暂不移植 |
 | `dsh/picture_shortcut` | 缺失时返回“不支持” | iOS 快捷方式用另一入口 |
 | `dsh/secrets` | iOS 使用 Keychain 的 FlutterSecureStorage | 无需移植 OHOS 密钥接口 |
 | `dsh/streaming_asr` | 仅 OHOS（`operatingSystemProvider == 'ohos'`）：系统流式识别做实时字幕；iOS 走 `dsh/voice` 与模型 | 无需移植 |

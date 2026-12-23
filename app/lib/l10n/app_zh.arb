@@ -5048,6 +5048,11 @@
   "companionLogFilterMedia": "图片和文件",
   "companionLogFilterScreen": "她看屏说的",
   "companionLogSearch": "搜索聊天记录",
+  "companionLogLatest": "回到最新",
+  "companionLogProcess": "思考与工具",
+  "companionStarterDay": "想跟你说说我今天",
+  "companionStarterPlan": "帮我理一理今天要做的事",
+  "companionStarterTale": "随便讲点什么给我听",
   "companionLogNoMatch": "没有找到相关的记录。",
   "companionLogScreenTag": "看屏",
   "companionLogExpand": "展开聊天记录",
@@ -5191,7 +5196,7 @@
   "companionMemorySearchDownloading": "正在下载…",
   "companionMemorySearchFailed": "本地模型没准备好，重试下载看看。",
   "companionMemorySearchUnavailable": "此设备暂不支持本地记忆检索。",
-  "companionMemoryScope": "保存在{host}，两种模式共用。你可以随时改或忘。",
+  "companionMemoryScope": "保存在{host}",
   "@companionMemoryScope": {
     "placeholders": {
       "host": {
@@ -5206,7 +5211,7 @@
   "companionMemoryForget": "忘掉",
   "companionMemoryForgetTitle": "让她忘掉这件事？",
   "companionMemoryEmpty": "还没有记下什么",
-  "companionMemoryEmptyHint": "聊过的事她会慢慢记住；想让她特别记牢的，直接写在这里就行。",
+  "companionMemoryEmptyHint": "聊过的事，她会慢慢记住。",
   "companionMemoryUnsupported": "这台主机还不能保存她的记忆",
   "companionMemoryUnsupportedHint": "DSH Remote 中继暂不支持，或这台主机的 dsh-go 桥接太旧。",
   "companionMemoryLoadFailed": "没读到",
@@ -5232,7 +5237,6 @@
   "companionModeFull": "完整",
   "companionModeFullHint": "主机上的 DSH 引擎，带工具和手机操控",
   "companionModelTitle": "她的模型",
-  "companionModelFullHint": "看屏吐槽、整理记忆也用它",
   "companionModelFlash": "DeepSeek Flash",
   "companionModelFlashHint": "快，也省",
   "companionModelPro": "DeepSeek V4 Pro",
@@ -5260,7 +5264,6 @@
   "companionNotConnectedTryLight": "现在连不上电脑那边。你可以检查连接，或在「对话方式」里换成轻量模式。",
   "companionHostModelUnavailable": "电脑那边还没选好模型。选好后我们再聊，或在「对话方式」里换成轻量模式。",
   "companionHostUnavailable": "电脑那边暂时接不了这次对话。检查连接和更新后再试，或在「对话方式」里换成轻量模式。",
-  "companionMenuRestartLightHint": "开始新对话，保留旧记录",
   "companionMenuRestartLightConfirm": "开始一段新对话。她记得的事和旧聊天记录都会保留。",
   "companionInviteRest": "要不要陪我在软垫上歇一会儿？",
   "companionInviteAccept": "好呀",
@@ -5304,7 +5307,6 @@
   "companionMenuSignals": "她会提起什么",
   "companionAlwaysOn": "她一直在",
   "companionAlwaysOnHint": "离开小屋她也在通知栏陪着你，可以直接回她一句。",
-  "companionAlwaysOnRunning": "她在通知栏里陪着你",
   "companionAlwaysOnNoNotify": "通知被关了，打开后才能在通知栏里回她",
   "companionAlwaysOnFailed": "这次没能留下来，再开一次试试",
   "companionSignalsHint": "这些悄悄话只在小屋里说，不发给模型。频率跟「她多主动」共用配额，深夜不说话，选「安静」则闭麦。",
@@ -5540,6 +5542,7 @@
   "companionMemoryPostponedDone": "好，那等你定了新时间再说。",
   "companionTasksTitle": "交代的事",
   "companionTasksEmpty": "你还没交代我什么事呢。",
+  "companionTasksEmptyHint": "跟我说一句「明早九点叫我」就好。",
   "companionTasksEarlier": "更早的事",
   "companionTaskMissing": "这件事我这儿找不到了。",
   "companionTaskChanged": "这件事后来又改过了，我按最新的来。",
@@ -6420,6 +6423,10 @@
   "companionAppearanceFollowApp": "跟随应用",
   "companionAppearanceBrightness": "界面明暗",
   "companionAppearanceBackdrop": "房间背景",
+  "companionAppearanceTalk": "聊天样式",
+  "companionTalkPage": "纯文字",
+  "companionTalkBubbles": "气泡",
+  "companionTalkSample": "好呀。\n\n慢慢说，我听着呢。",
   "companionBackdropTheme": "氛围渐变",
   "companionBackdropWater": "海底水景",
   "companionBackdropScene": "精选景致",
@@ -6437,7 +6444,6 @@
   "companionAppearanceReset": "恢复默认",
   "companionSpeechPullHint": "下拉看对话记录",
   "companionBindSessionTitle": "绑定已有会话",
-  "companionBindSessionHint": "切回之前留在主机上的伙伴小屋对话",
   "companionBindSessionSheetHint": "显示这台主机上原有的伙伴小屋对话（含已归档）。",
   "companionBindSessionDisconnected": "现在连不上主机，连上以后再选吧。",
   "companionBindSessionLoading": "正在查找伙伴小屋会话…",
@@ -6580,6 +6586,210 @@
   },
   "companionHiveHelpersNotHere": "这台设备上没有",
   "companionHiveHelpersNobody": "连上有 Agent 的设备，就能在这里选。",
+  "companionToolHiveLook": "查看蜂巢",
+  "companionToolHiveStart": "拉蜂巢群",
+  "companionToolHiveSay": "群内发言",
+  "companionToolHiveAnswer": "转达决定",
+  "companionToolHiveStop": "停止群任务",
+  "companionToolHiveInvite": "邀请入群",
+  "companionToolHiveKick": "移出成员",
+  "companionToolHiveConfig": "调整成员配置",
+  "companionToolHiveTask": "管理群任务",
+  "companionToolHiveDelete": "删除蜂巢群",
+  "companionToolRemember": "记住这件事",
+  "companionToolRecall": "翻看记忆",
+  "companionToolForget": "忘掉记录",
+  "companionToolReminder": "设个提醒",
+  "companionToolPhotos": "查看相册",
+  "companionToolMapOpen": "打开地图",
+  "companionToolHiveLookCounts": "{devices} 台设备 · {rooms} 个群",
+  "@companionToolHiveLookCounts": {
+    "placeholders": {
+      "devices": {
+        "type": "int"
+      },
+      "rooms": {
+        "type": "int"
+      }
+    }
+  },
+  "companionToolHiveLookFullCounts": "{devices} 台设备 · {agents} 个 Agent · {rooms} 个群",
+  "@companionToolHiveLookFullCounts": {
+    "placeholders": {
+      "devices": {
+        "type": "int"
+      },
+      "agents": {
+        "type": "int"
+      },
+      "rooms": {
+        "type": "int"
+      }
+    }
+  },
+  "companionToolBadgeJoined": "+ 入群",
+  "companionToolBadgeRemoved": "- 移出",
+  "companionToolBadgeResetSession": "重开会话",
+  "companionToolBadgeTaskCreated": "新增任务",
+  "companionToolBadgeTaskAssigned": "指派任务",
+  "companionToolBadgeWatching": "盯紧中",
+  "companionToolBadgeUnwatched": "取消盯紧",
+  "companionToolBadgeDefault": "恢复默认",
+  "companionToolBadgeStopped": "已停止所有成员",
+  "companionToolBadgeDeleted": "已删除群聊",
+  "companionToolOpenRoom": "打开群聊",
+  "companionToolCatHive": "蜂巢管理 {count} 项",
+  "@companionToolCatHive": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "companionToolCatMemory": "记忆 {count} 项",
+  "@companionToolCatMemory": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "companionToolCatDevice": "本机操作 {count} 项",
+  "@companionToolCatDevice": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "companionToolCatHost": "主机操作 {count} 项",
+  "@companionToolCatHost": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "companionToolFailedCount": "{count} 项失败",
+  "@companionToolFailedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "companionToolNeedsApproval": "等待你的确认",
+  "companionToolFieldRoom": "群聊",
+  "companionToolFieldMember": "成员",
+  "companionToolFieldMembers": "成员",
+  "companionToolFieldDevice": "设备",
+  "companionToolFieldModel": "模型",
+  "companionToolFieldEffort": "思考深度",
+  "companionToolFieldCwd": "工作目录",
+  "companionToolFieldMode": "权限",
+  "companionToolFieldTask": "任务",
+  "companionToolFieldMessage": "内容",
+  "companionToolFieldReset": "会话",
+  "companionToolFieldCandidates": "同名成员",
+  "companionHiveModeSplit": "分工",
+  "companionHiveModeEach": "各自答",
+  "companionHiveStateWorking": "进行中",
+  "companionHiveStateDecide": "等你决定",
+  "companionHiveStateApprove": "等你允许",
+  "companionHiveStatePaused": "已暂停",
+  "companionHiveStateDone": "已完成",
+  "companionHiveStateIdle": "待命中",
+  "companionHiveActionEnter": "进群聊",
+  "companionHiveActionStop": "停下",
+  "companionHiveActionResume": "继续",
+  "companionHiveResumePrompt": "继续刚才的工作吧",
+  "companionHiveWatchOn": "盯紧中",
+  "companionHiveWatchOff": "盯紧",
+  "companionHiveActionReport": "让伙伴汇报",
+  "companionHiveAskStatusPrompt": "帮我看看「{room}」现在进展怎么样",
+  "@companionHiveAskStatusPrompt": {
+    "placeholders": {
+      "room": {
+        "type": "String"
+      }
+    }
+  },
+  "companionHiveMoreRooms": "+{count} 个群",
+  "@companionHiveMoreRooms": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "companionHiveAddMember": "加成员",
+  "companionHiveHubTitle": "蜂巢指挥台",
+  "companionHiveAutoApprove": "免审批模式",
+  "companionHiveAutoApproveOnHint": "已开启：伙伴执行增删成员、改权限和删群不再逐次确认",
+  "companionHiveAutoApproveOffHint": "移出成员、删群或开启全部放行前，会先请你确认",
+  "companionHiveHubDevices": "在线设备与负载",
+  "companionHiveHubNewRoom": "新建蜂巢群",
+  "companionHiveHubRooms": "活跃与关注的群",
+  "companionHiveHubEmpty": "还没有活跃的蜂巢群",
+  "companionHiveHubEmptySub": "拉几个 Agent 进群分工协作，或直接对伙伴说想做成什么。",
+  "companionHiveHubDeviceLoad": "{agents} 在线 · {busy} 在忙",
+  "@companionHiveHubDeviceLoad": {
+    "placeholders": {
+      "agents": {
+        "type": "int"
+      },
+      "busy": {
+        "type": "int"
+      }
+    }
+  },
+  "companionHiveHubDeviceIdle": "{agents} 在线 · 空闲",
+  "@companionHiveHubDeviceIdle": {
+    "placeholders": {
+      "agents": {
+        "type": "int"
+      }
+    }
+  },
+  "companionHiveHubDeviceOffline": "未连接",
+  "companionHiveHubOpenMap": "打开完整蜂巢地图",
+  "companionHiveBadgeLabel": "蜂巢，{rooms} 个活跃群",
+  "@companionHiveBadgeLabel": {
+    "placeholders": {
+      "rooms": {
+        "type": "int"
+      }
+    }
+  },
+  "companionHiveBadgeAttention": "蜂巢，{count} 项待处理",
+  "@companionHiveBadgeAttention": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "companionProcessShowTitle": "显示思考与工具过程",
+  "companionProcessToggleShow": "显示思考与工具过程",
+  "companionProcessToggleHide": "隐藏思考与工具过程",
+  "companionProcessThinkingHeader": "思考过程",
+  "companionProcessThinkingSpan": "思考 {span}",
+  "@companionProcessThinkingSpan": {
+    "placeholders": {
+      "span": {
+        "type": "String"
+      }
+    }
+  },
+  "companionProcessThinkingActive": "正在思考…",
+  "companionProcessToolsHeader": "调用过程 · {count} 步",
+  "@companionProcessToolsHeader": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "computerThisComputer": "这台电脑",
   "computerErrUnknown": "{name} 已经不认识这台设备了，可能在电脑上被移除过。请重新扫码配对。",
   "@computerErrUnknown": {
@@ -6620,7 +6830,7 @@
   },
   "computerSectionTitle": "电脑",
   "computerSectionFooter": "装有 DSH Go 桌面版的电脑，扫它的配对二维码即可，不需要账号和 SSH。",
-  "computerPairEntry": "扫码配对电脑",
+  "computerPairEntry": "扫一扫连接电脑",
   "computerPairSubtitle": "扫描电脑上 DSH Go 显示的二维码，或粘贴它的配对链接",
   "computerPairAddress": "地址",
   "computerPairHint": "只配对你自己的电脑：这条链接让这台设备获得它的全部 Agent。",
@@ -6639,6 +6849,49 @@
   "computerRemoveBody": "移除后这台设备不再连它；要再连需要重新配对。电脑那边的记录不会自动删除。",
   "computerRemove": "移除",
   "computerRename": "名称",
+  "computerScanConnectSubtitle": "支持桌面版配对码与 DSH Remote 二维码，自动识别",
+  "computerErrRelayAuth": "{name} 的中继访问令牌无效或未提供，请检查令牌后重新配对。",
+  "@computerErrRelayAuth": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "computerErrRelayBusy": "{name} 的中继连接数已满，请稍后重试。",
+  "@computerErrRelayBusy": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "computerPairRelay": "中继",
+  "computerPairRelayTokenTitle": "需要中继访问令牌",
+  "computerPairRelayTokenBody": "该自建中继启用了访问令牌校验。请输入中继令牌以继续配对，令牌仅保存在本机安全存储中。",
+  "computerPairRelayTokenHint": "输入中继访问令牌",
+  "computerPairRelayTokenSubmit": "继续配对",
+  "computerPairErrRelayAuthInvalid": "中继访问令牌无效，请检查后重试。",
+  "computerPairErrRelayBusy": "中继当前连接数已达上限，请稍后再试。",
+  "computerPairErrRelayUnreachable": "连不上这台电脑。请确认它在线，且中继服务可用。",
+  "computerRelayUrlLabel": "自建中继地址（可选）",
+  "computerRelayUrlHelp": "留空仅走局域网；免登录，不依赖 DSH Remote",
+  "computerRelayTokenLabel": "中继访问令牌（可选）",
+  "computerScopeLanOnly": "仅局域网",
+  "computerScopeCrossNetwork": "支持跨网",
+  "computerScopeRelay": "自建中继",
+  "computerPairScope": "范围",
+  "computerPairLanOnlyHint": "当前二维码仅支持同一局域网直连；如需移动网络跨网访问，请在电脑端「设备」开启「自建中继（免登录）」或登录「DSH Remote」。",
+  "computerPairRelayCrossNetHint": "同一局域网优先直连，切到外部网络时自动经自建中继端到端加密连接。",
+  "computerSectionLanOnlyFooter": "标有「仅局域网」的电脑需与手机同 Wi-Fi；如需外出跨网，请在电脑端「设备」开启自建中继（免登录）或登录 DSH Remote，也可点右侧设置补填中继地址。",
+  "computerPairedLanOnlyNotice": "已连接「{name}」（仅局域网）· 跨网请在电脑端开启自建中继或 DSH Remote",
+  "@computerPairedLanOnlyNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "desktopChats": "对话",
   "desktopDevices": "设备",
   "desktopAgents": "Agent",
@@ -6837,7 +7090,7 @@
   "desktopPhoneStepsTitle": "三步完成配对",
   "desktopPhoneStep1": "打开手机端 DSH Go，进入「设备」页",
   "desktopPhoneStep2": "点右上角扫码，对准左侧二维码",
-  "desktopPhoneStep3": "同一局域网直连，外出自动切换加密中继",
+  "desktopPhoneStep3": "同一局域网即扫即连；如需外出跨网，可在「设备」开启自建中继或 DSH Remote",
   "desktopFirewallAllowed": "已放行局域网入站连接",
   "desktopReadyCardAgents": "本机 Agent",
   "desktopReadyCardAgentsNone": "随时可在 Agent 页一键安装",
@@ -6860,6 +7113,69 @@
       }
     }
   },
+  "desktopCrossNetworkSection": "跨网连接",
+  "desktopRelayTitle": "自建中继",
+  "desktopRelayNoLoginBadge": "免登录",
+  "desktopRelayHint": "无需账号，填自己的中继地址即可跨网加密直连",
+  "desktopRelayDeployNote": "支持 Docker 或 Cloudflare Worker 独立部署，不依赖 DSH Remote",
+  "desktopRelayStatusOff": "已关闭",
+  "desktopRelayStatusStandby": "待机",
+  "desktopRelayStatusConnecting": "正在连接…",
+  "desktopRelayStatusConnected": "已连接",
+  "desktopRelayStatusError": "连接出错",
+  "desktopRelayConfigure": "配置",
+  "desktopRelayUrlLabel": "中继地址",
+  "desktopRelayUrlHint": "https://relay.example.com",
+  "desktopRelayInvalidUrl": "请输入有效的 https:// 中继地址（仅本机或局域网允许 http://）",
+  "desktopRelayTokenLabel": "访问令牌（可选）",
+  "desktopRelayTokenHint": "仅中继启用 RELAY_TOKEN 时填写",
+  "desktopRelayTokenKeepHint": "已配置，留空保持不变",
+  "desktopRelayTokenConfigured": "已配置令牌",
+  "desktopRelayTokenClear": "清除令牌",
+  "desktopRelayTokenWillClear": "保存后将清除已配置令牌",
+  "desktopRelaySaveFailed": "没能保存中继配置，请稍后再试",
+  "desktopJoinRelayTokenBody": "该链接指向的中继需要访问令牌，请输入后继续加入。",
+  "desktopJoinRelayAuthFailed": "中继访问令牌无效，没能加入",
+  "desktopRemoteAccountTitle": "DSH Remote",
+  "desktopRemoteOptionalBadge": "可选",
+  "desktopRemoteAccountHint": "用同一账号跨网连多台电脑，也支持自建服务端",
+  "desktopRemoteHostOnline": "主机已上线",
+  "desktopRemoteHostOnlyBadge": "配对主机模式",
+  "desktopRemoteHostOnlyHint": "当前通过手机扫码配对上线，手机可远程连接此电脑；完整账号登录后可加入其他主机的蜂巢",
+  "desktopRemoteServerLabel": "服务器地址",
+  "desktopRemoteServerApply": "应用",
+  "desktopRemoteInvalidServer": "请输入有效的 https:// 服务器地址（仅本机或局域网允许 http://）",
+  "desktopRemoteOAuthWaiting": "请在浏览器中完成授权登录…",
+  "desktopRemotePairStart": "手机扫码配对",
+  "desktopRemotePairQrHint": "用手机版 DSH Go 扫一扫，输入手机上显示的 8 位验证码完成绑定",
+  "desktopRemotePairClaimedBy": "已由「{name}」扫码",
+  "@desktopRemotePairClaimedBy": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopRemotePairCodeHint": "输入 8 位验证码",
+  "desktopRemotePairConfirm": "确认绑定",
+  "desktopRemotePasswordLogin": "邮箱密码登录",
+  "desktopRemote2faHint": "请输入两步验证码",
+  "desktopRemote2faSubmit": "验证并登录",
+  "desktopRemoteSiblingHosts": "同账号的其他主机",
+  "desktopRemoteNoSiblingHosts": "暂无其他主机，点刷新获取最新列表",
+  "desktopRemoteJoinHive": "加入蜂巢",
+  "desktopRemoteDisconnectHive": "断开",
+  "desktopRemoteInHive": "已加入蜂巢",
+  "desktopRemoteActionFailed": "操作没能完成，请稍后重试",
+  "desktopRemoteCollapse": "收起",
+  "desktopSshTitle": "SSH 主机",
+  "desktopSshHint": "直连自有服务器，无需中继，也可免装 DSH",
+  "desktopSshLeaveHive": "移出蜂巢",
+  "desktopSshHiveEnabled": "已启用蜂巢",
+  "desktopSshHiveUnverified": "待验证指纹",
+  "desktopPairScopeLanOnly": "当前二维码仅限局域网 · 开启右侧「自建中继」或「DSH Remote」即可跨网",
+  "desktopPairScopeRelay": "已附带自建中继 · 支持跨网连接",
+  "desktopPairScopeLanWithRemote": "二维码仅局域网 · 已通过 DSH Remote 支持跨网",
   "desktopWindowTrayHardwareRender": "恢复硬件渲染并重启",
   "desktopWindowTrayOpen": "打开",
   "desktopWindowTrayPair": "配对手机",
@@ -8781,14 +9097,7 @@
     }
   },
   "hiveLastHour": "最近 1 小时",
-  "hiveBackToNow": "{time} · 回到现在",
-  "@hiveBackToNow": {
-    "placeholders": {
-      "time": {
-        "type": "String"
-      }
-    }
-  },
+  "hiveBackToNow": "回到现在",
   "hiveJustNow": "刚刚",
   "hiveSecondsAgo": "{count} 秒前",
   "@hiveSecondsAgo": {
@@ -9095,6 +9404,63 @@
     }
   },
   "roomLess": "收起",
+  "roomAsks": "{who} 问 {to}",
+  "@roomAsks": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "roomReplies": "{who} 回复 {to}",
+  "@roomReplies": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "roomTells": "{who} 对 {to} 说",
+  "@roomTells": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "roomAsksYou": "{who} 问你",
+  "@roomAsksYou": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      }
+    }
+  },
+  "roomRepliesYou": "{who} 回复你",
+  "@roomRepliesYou": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      }
+    }
+  },
+  "roomTellsYou": "{who} 对你说",
+  "@roomTellsYou": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      }
+    }
+  },
   "roomWorking": "{agent} 在{task}",
   "@roomWorking": {
     "placeholders": {
@@ -9184,7 +9550,7 @@
   "hiveHowSplitAbout": "拆成几件，各做一份",
   "hiveHowEach": "各想各的",
   "hiveHowEachAbout": "都答一遍，再合成结论",
-  "hiveNewRoomSplit": "{agent} 先看怎么分，别的来认领。可按成员单独设置权限，进群后也能随时改。",
+  "hiveNewRoomSplit": "{agent} 先看怎么分，别的来认领。",
   "@hiveNewRoomSplit": {
     "placeholders": {
       "agent": {
@@ -9193,7 +9559,7 @@
     }
   },
   "hiveNewRoomFirst": "由谁开头",
-  "hiveNewRoomSplitWith": "{agent} 先看怎么分，{others} 同时开始熟悉情况，别的来认领。可按成员单独设置权限，进群后也能随时改。",
+  "hiveNewRoomSplitWith": "{agent} 先看怎么分，{others} 同时开始熟悉情况，别的来认领。",
   "@hiveNewRoomSplitWith": {
     "placeholders": {
       "agent": {
@@ -9204,7 +9570,7 @@
       }
     }
   },
-  "hiveNewRoomEach": "互相看不到，都答完了由 {agent} 合成一个结论。可按成员单独设置权限。",
+  "hiveNewRoomEach": "互相看不到，都答完了由 {agent} 合成一个结论。",
   "@hiveNewRoomEach": {
     "placeholders": {
       "agent": {
@@ -9314,22 +9680,22 @@
       }
     }
   },
-  "roomMade": "产出",
-  "roomMadeGone": "文件不在了，或者太大，这里看不了",
-  "roomMadeNoPreview": "这种文件在这里看不了",
-  "hiveNowTitle": "正在进行",
-  "hiveLastHourCount": "{count} 条动态",
-  "@hiveLastHourCount": {
+  "roomLatest": "回到最新",
+  "roomMadeCount": "{count} 个文件",
+  "@roomMadeCount": {
     "placeholders": {
       "count": {
         "type": "int"
       }
     }
   },
+  "roomMade": "产出",
+  "roomMadeGone": "文件不在了，或者太大，这里看不了",
+  "roomMadeNoPreview": "这种文件在这里看不了",
+  "hiveNowTitle": "正在进行",
   "roomDigestProgress": "进展",
   "roomDigestStuck": "卡着",
   "roomDigestYours": "等你",
-  "roomDigestNothing": "还没有做完的事",
   "roomDigestSilent": "{agent} 在「{task}」上 {minutes} 分钟没动静",
   "@roomDigestSilent": {
     "placeholders": {
@@ -9542,6 +9908,49 @@
     "placeholders": {
       "name": {
         "type": "String"
+      }
+    }
+  },
+  "roomAddMember": "添加成员",
+  "roomAddMemberAction": "添加到群",
+  "roomNoMembers": "群里还没有成员",
+  "roomNoMembersAbout": "添加一位 Agent 即可继续协作",
+  "roomSeatConfigure": "配置成员",
+  "roomSeatConfigureAbout": "调整昵称、模型、思考深度、工作目录与权限",
+  "roomSeatConfigureTitle": "配置 {name}",
+  "@roomSeatConfigureTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "roomMemberBackend": "选择 Agent",
+  "roomMemberBackendHint": "可重复添加同一个 Agent，每个实例独立对话与配置",
+  "roomMemberNameLabel": "成员昵称",
+  "roomMemberNameHint": "留空将自动分配昵称",
+  "roomMemberNameInvalidAt": "昵称不能包含 @",
+  "roomMemberModelCustomHint": "留空跟随默认，或输入模型 ID",
+  "roomMemberModelCustom": "自定义模型 ID",
+  "roomMemberCwdFollowRoom": "跟随群目录",
+  "roomMemberCwdBrowse": "浏览目录",
+  "roomMemberCwdPathHint": "留空跟随群目录，或输入路径",
+  "roomMemberCwdResetNote": "更改工作目录会为此成员开启新会话，群内讨论记录与上下文会保留。",
+  "roomMemberSave": "保存配置",
+  "roomMemberRemoveFromDraft": "从列表中移除",
+  "hiveNewRoomAddAnother": "再加一个 {name}",
+  "@hiveNewRoomAddAnother": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hiveRoomSeatLimitReached": "每个群最多 {count} 位成员",
+  "@hiveRoomSeatLimitReached": {
+    "placeholders": {
+      "count": {
+        "type": "int"
       }
     }
   },
@@ -11189,6 +11598,172 @@
   "modeCompanionShort": "伙伴",
   "modeTavernSubtitle": "导入角色卡，开始一段故事",
   "modeStartup": "启动时进入",
+  "plugslotsSurfaceSettingsItems": "设置项",
+  "plugslotsSurfaceChatHeaderActions": "对话顶栏按钮",
+  "plugslotsSurfaceEmptyStateStarters": "新对话推荐",
+  "plugslotsSurfaceQuickPanelEntries": "快捷面板入口",
+  "plugslotsSurfaceDrawerShortcuts": "抽屉快捷入口",
+  "plugslotsSurfaceDrawerSessionBadge": "会话列表徽标",
+  "plugslotsSurfaceOverviewCards": "对话总览卡片",
+  "plugslotsSurfaceFilesActions": "文件操作",
+  "plugslotsSurfaceDiffActions": "代码差异操作",
+  "plugslotsSurfaceArtifactsActions": "产物操作",
+  "plugslotsSurfaceTerminalToolbar": "终端工具栏",
+  "plugslotsSurfaceComposerCommands": "斜杠命令",
+  "plugslotsSurfaceComposerMentions": "@ 提及来源",
+  "plugslotsSurfaceMessageFences": "消息视图块",
+  "plugslotsSurfaceComposerDocks": "输入框停靠条",
+  "plugslotsSurfaceThemes": "外观主题",
+  "plugslotsSurfaceCanvases": "离线画布",
+  "plugslotsPluginSource": "来自「{plugin}」",
+  "@plugslotsPluginSource": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsMoreSettings": "更多插件设置",
+  "plugslotsHeaderMore": "更多插件操作",
+  "plugslotsQuickPanelSection": "插件快捷入口",
+  "plugslotsDrawerShortcuts": "插件快捷方式",
+  "plugslotsTerminalToolbar": "插件命令",
+  "plugslotsTerminalRunConfirmTitle": "在终端执行命令？",
+  "plugslotsTerminalRunConfirmBody": "「{plugin}」想在 {cwd} 执行：\n{command}",
+  "@plugslotsTerminalRunConfirmBody": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      },
+      "cwd": {
+        "type": "String"
+      },
+      "command": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsTerminalRunAction": "执行",
+  "plugslotsFilesActions": "插件文件操作",
+  "plugslotsDiffActions": "插件差异操作",
+  "plugslotsArtifactsActions": "插件产物操作",
+  "plugslotsWantsDiff": "「{plugin}」要读取这段差异",
+  "@plugslotsWantsDiff": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsFenceExpand": "展开「{plugin}」视图",
+  "@plugslotsFenceExpand": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsFenceSource": "查看源码",
+  "plugslotsFenceLoading": "正在载入插件视图…",
+  "plugslotsDockPin": "置顶停靠条",
+  "plugslotsHeaderPin": "置顶顶栏按钮",
+  "plugslotsDrawerPin": "置顶抽屉快捷入口",
+  "plugslotsPinLimit": "该位置最多置顶 {max} 项",
+  "@plugslotsPinLimit": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "plugslotsExternalAgentHint": "使用当前主机桥接提供的插件",
+  "plugslotsAttachFailed": "没能附加来自「{plugin}」的文件",
+  "@plugslotsAttachFailed": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsAttachLimit": "一次最多附加 {count} 个文件，单个不超过 8 MiB",
+  "@plugslotsAttachLimit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "plugslotsPromptSubmit": "确定",
+  "plugslotsPromptCancel": "取消",
+  "plugslotsBeforeSendSwitch": "发送前检查消息",
+  "plugslotsBeforeSendSubtitle": "允许在发送前审阅或提醒草稿，默认关闭",
+  "plugslotsBeforeSendBlocked": "「{plugin}」拦截了发送：{warning}",
+  "@plugslotsBeforeSendBlocked": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      },
+      "warning": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsBeforeSendSendAnyway": "忽略并直接发送",
+  "plugslotsBeforeSendConfirmTitle": "「{plugin}」的发送前提醒",
+  "@plugslotsBeforeSendConfirmTitle": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsBeforeSendUseModified": "采用修改并发送",
+  "plugslotsBeforeSendSendOriginal": "发原文",
+  "plugslotsBeforeSendModifiedToast": "「{plugin}」已修改草稿，请确认后再发",
+  "@plugslotsBeforeSendModifiedToast": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsClearData": "清除插件数据",
+  "plugslotsClearDataDone": "已清除插件数据",
+  "plugslotsThemesSection": "插件主题",
+  "plugslotsThemesEmpty": "暂无插件提供的主题",
+  "plugslotsThemePreview": "预览",
+  "plugslotsThemeApply": "应用主题",
+  "plugslotsThemeSafeModeFallback": "安全模式下已暂时停用插件主题",
+  "plugslotsThemeUnavailableFallback": "插件主题不可用，已恢复默认外观",
+  "plugslotsCanvasLoading": "正在载入插件画布…",
+  "plugslotsCanvasUnavailable": "此平台暂不支持插件画布",
+  "plugslotsCanvasFallbackAction": "改用原生面板",
+  "plugslotsCanvasCrashed": "插件画布已停止响应",
+  "plugslotsCanvasCircuitOpen": "「{plugin}」画布多次异常，已暂时停用",
+  "@plugslotsCanvasCircuitOpen": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsCanvasOffline": "当前无法加载插件画布资源",
+  "plugslotsCanvasOpenLinkTitle": "打开外部链接 {host}？",
+  "@plugslotsCanvasOpenLinkTitle": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "plugslotsCanvasRetry": "重新载入",
+  "marketFlagBeforeSend": "发送前检查消息",
+  "marketFlagBeforeSendBody": "声明了发送前拦截钩子，需你手动授权后才能读取或修改待发草稿",
+  "marketFlagCanvas": "离线沙箱画布",
+  "marketFlagCanvasBody": "包含仅加载本地静态资源、无外网权限的自定义画布视图",
+  "marketFeatureNativeCanvas": "离线画布",
+  "marketFeatureNativeTheme": "外观主题",
+  "marketFeatureNativeHooks": "事件钩子",
   "nearbyThisChat": "本对话",
   "nearbyPermissionTitle": "本对话的权限",
   "nearbyNewChatDefault": "新对话默认：{name}",
@@ -14356,12 +14931,11 @@
   "readListOffline": "离线 · 上次结果",
   "readListFailed": "未更新 · 上次结果",
   "remoteDshMode": "实例管理",
-  "remoteManaged": "托管启动",
-  "remoteAttachOnly": "只连接",
+  "remoteManaged": "托管 DSH",
+  "remoteAttachOnly": "已有 DSH",
   "remoteAgentsOnly": "仅 Agent",
   "remoteManagedHelp": "自动启动或复用托管 DSH；若已有实例无法复用，不会自动替换。",
   "remoteAttachOnlyHelp": "仅转发到远端 127.0.0.1 指定端口，不启停或重启 DSH。",
-  "remoteAgentsOnlyHelp": "跳过 DSH，仅连接远端 Agent 主机（Antigravity、Codex、Claude、蜂群等），需要 Node 22+。",
   "remoteAgentsOnlyConnected": "已连接 SSH（仅 Agent）",
   "remoteDshPort": "远端 DSH 端口",
   "remoteDshToken": "DSH 登录令牌",
@@ -14936,7 +15510,6 @@
       }
     }
   },
-  "remoteRelaySwitchWarning": "DSH Remote 一次只连一台主机，切换会断开上一台",
   "remoteConnectComputer": "连接电脑或服务器",
   "remoteManageHosts": "管理远程主机",
   "remoteConnectionMethods": "通过 SSH 或 DSH Remote",
@@ -14952,7 +15525,7 @@
   "remoteConsole": "远程控制台",
   "remoteHostsIntro": "在手机上接着用电脑或服务器上的 DSH",
   "remoteSshHosts": "SSH 主机",
-  "remoteSshRequirements": "需要那台主机开着 SSH，并装好 DSH",
+  "remoteSshRequirements": "只需远端开启 SSH；支持仅 Agent（免装 DSH）或完整 DSH",
   "remoteAddSshHost": "添加 SSH 主机",
   "remoteSshDirect": "不经过第三方服务器",
   "remoteWebConsole": "网页版远程控制台",
@@ -14999,7 +15572,6 @@
     }
   },
   "remoteErrRefreshHosts": "没能刷新主机列表",
-  "remoteSwitchWarning": "一次只连一台主机，切换会断开上一台",
   "remoteHostOfflineHint": "「{name}」离线中，请在电脑上启动 DSH 后重试",
   "@remoteHostOfflineHint": {
     "placeholders": {
@@ -15016,7 +15588,7 @@
   "remoteRelaySignOutTitle": "退出 DSH Remote？",
   "remoteRelaySignOutBody": "将从账号移除这台手机；主机上的 DSH 和对话不受影响，随时可重登。",
   "remoteRelaySignInTitle": "登录 DSH Remote",
-  "remoteRelaySignInHelp": "无需配置网络，连接端到端加密",
+  "remoteRelaySignInHelp": "用 DSH Remote 账号跨网同步多台电脑（可选）",
   "remoteBrowserSignIn": "在浏览器中登录",
   "remoteSignInWithProvider": "使用 {provider} 登录",
   "@remoteSignInWithProvider": {
@@ -15027,7 +15599,7 @@
     }
   },
   "remoteComingSoon": "即将接入",
-  "remoteSelfHostedEmailSignIn": "自建服务器 · 邮箱登录",
+  "remoteSelfHostedEmailSignIn": "自建服务端 · 邮箱登录",
   "remoteBrowserSignInPending": "在浏览器里完成登录…",
   "remoteCopySignInLink": "复制登录链接",
   "remoteSshAddressRequired": "填写主机地址（IP 或域名）",
@@ -15623,9 +16195,32 @@
   "execHostErrNetwork": "连不上这台电脑，检查网络",
   "execHostErrPrepare": "没能在这台电脑上准备好执行环境",
   "execHostErrUnavailable": "连不上这台电脑",
+  "remoteSshConnectionMode": "连接方式",
+  "remoteSshModeAgentHostHelp": "免装 DSH，只需远端有 Node 22+，自动托管 Agent 并可加入蜂巢",
+  "remoteSshAgentHostFooter": "仅需远端已安装 Node 22+，首次连接时自动部署轻量 Agent 主机。",
+  "remoteSshJoinHive": "自动加入蜂巢",
+  "remoteSshJoinHiveHelp": "打开后无需切换主机，蜂巢里也能直接调度它的 Agent",
+  "remoteRemoveHost": "移除主机",
+  "remoteRemoveHostTitle": "移除「{name}」？",
+  "@remoteRemoveHostTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteRemoveHostBody": "将解除当前设备与该主机的连接授权，不影响账号下的其他设备。需要重连时可重新配对或登录。",
+  "remoteHostRemoved": "已移除「{name}」",
+  "@remoteHostRemoved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteErrRemoveHostUnsupported": "当前服务器暂不支持直接移除设备，请前往网页控制台管理",
+  "remoteOpenConsoleShort": "网页控制台",
   "remotePairEntry": "扫码配对电脑",
-  "remotePairEntryHint": "扫电脑上 Remote 插件的二维码，免注册 Remote 账号（需先登录 DeepSeek）",
-  "remotePairAddComputer": "扫码添加电脑",
   "remotePairTitle": "扫码配对电脑",
   "remotePairSubtitle": "免注册 Remote 账号，不传 DeepSeek 密码或登录凭据",
   "remotePairNeedsDeepSeek": "先登录 DeepSeek 账号",
@@ -16880,6 +17475,182 @@
   "autoResumeUnflushed": "已恢复，最后一点输出可能没保存下来",
   "autoResumeFailedItem": "没能恢复",
   "autoResumeUntitled": "未命名会话",
+  "skydiveTitle": "Skydive",
+  "skydiveSignIn": "登录 ChatGPT",
+  "skydiveLoginHint": "需要支持 Skydive 的订阅，登录凭据加密保存在本机",
+  "skydiveLoginWaiting": "等待浏览器授权",
+  "skydiveLoginOk": "ChatGPT 登录成功",
+  "skydiveLoginFailed": "登录失败",
+  "skydiveLoggedOut": "已退出 ChatGPT 账号",
+  "skydiveAccount": "ChatGPT 账号",
+  "skydiveAccountId": "账号 {id}",
+  "@skydiveAccountId": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "skydiveExpires": "授权到 {date}",
+  "@skydiveExpires": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "skydiveExpiring": "即将过期",
+  "skydiveFree": "免费套餐可能用不了 Skydive",
+  "skydiveLoginAgain": "用浏览器重新登录",
+  "skydivePasteCallback": "粘贴回调链接",
+  "skydivePasteCallbackHint": "浏览器没有自动跳回时用",
+  "skydiveCopyAuth": "复制授权链接",
+  "skydiveCopyAuthHint": "换一个浏览器登录",
+  "skydiveCopySuccess": "已复制授权链接",
+  "skydivePasteHelp": "登录后，复制浏览器地址栏里 localhost:1455 开头的链接",
+  "skydivePaste": "粘贴",
+  "skydivePasteEmpty": "请先粘贴回调链接",
+  "skydiveLoginFinish": "完成登录",
+  "skydivePickScreen": "操控方式",
+  "skydiveBackground": "后台屏",
+  "skydivePrivileged": "主屏",
+  "skydiveAccessibility": "主屏 · 无障碍",
+  "skydiveBackgroundHint": "在另一块屏幕上操作，你照常用手机",
+  "skydiveMainHint": "操作你眼前的屏幕",
+  "skydiveAccessHint": "也是眼前的屏幕，不用 Shizuku",
+  "skydiveNeedsChannel": "先连接 Shizuku、无线 ADB 或 Root",
+  "skydiveNeedsAccess": "先开启无障碍服务",
+  "skydiveConnect": "去连接",
+  "skydiveEnable": "去开启",
+  "skydiveOpenSettings": "去设置",
+  "skydiveTaskHint": "想让 Skydive 帮你做什么？",
+  "skydiveVoiceHintText": "写下任务，或留空后直接说话",
+  "skydivePromptBattery": "打开设置查看电池",
+  "skydiveBrowser": "浏览器",
+  "skydivePromptBrowser": "返回桌面并打开浏览器",
+  "skydiveVersion": "系统版本",
+  "skydivePromptVersion": "打开设置查看系统版本",
+  "skydiveVoice": "实时语音",
+  "skydiveMicBlocked": "麦克风权限被拒绝了",
+  "skydiveMicDenied": "未授予麦克风权限",
+  "skydiveStart": "开始",
+  "skydiveSubtitle": "开始后，所选屏幕将共享给 ChatGPT",
+  "skydiveVoiceSubtitle": "开始后，屏幕和麦克风声音将共享给 ChatGPT",
+  "skydiveSharing": "正在与 ChatGPT 共享所选屏幕",
+  "skydiveVoiceSharing": "正在与 ChatGPT 共享屏幕和麦克风声音",
+  "skydiveConnecting": "连接中",
+  "skydiveReconnecting": "重连中",
+  "skydiveApproval": "等你确认",
+  "skydivePaused": "安全暂停",
+  "skydiveMic": "麦克风",
+  "skydiveSpeaker": "外放",
+  "skydiveListening": "直接说出你想做的事",
+  "skydiveInterrupt": "打断播报",
+  "skydiveClearDrawings": "清除标注 {count}",
+  "@skydiveClearDrawings": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "skydiveFollowUp": "追加指令…",
+  "skydiveResume": "输入指令以恢复操作…",
+  "skydiveDraft": "连接后即可发送…",
+  "skydiveBlocked": "已拦截",
+  "skydiveHandoff": "移到主屏接管",
+  "skydiveDeny": "拒绝",
+  "skydiveApprove": "允许",
+  "skydiveLastStop": "已停止 · {reason}",
+  "@skydiveLastStop": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "skydiveSendFailed": "未能发送，已保留输入内容",
+  "skydiveStopFailed": "未能停止会话，请重试",
+  "skydiveHandoffFailed": "未能移到主屏，请重试",
+  "skydiveTranscript": "会话记录",
+  "skydiveHistory": "记录 · {count}",
+  "@skydiveHistory": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "skydiveLatest": "回到最新",
+  "skydiveSpeed": "速度",
+  "skydiveStandard": "标准",
+  "skydiveFast": "极速",
+  "skydiveCost": "极速会多用额度",
+  "skydiveReasoning": "推理",
+  "skydiveLow": "低",
+  "skydiveMedium": "中",
+  "skydiveHigh": "高",
+  "skydiveDraw": "标注",
+  "skydiveOverlay": "胶囊",
+  "skydivePointer": "指针",
+  "skydivePointerFast": "速度优先",
+  "skydivePointerSmooth": "丝滑优先",
+  "skydiveGlow": "边缘光",
+  "skydiveSketchCaption": "省电模式已打开",
+  "skydiveOverlayMissing": "未开启无障碍或悬浮窗，只在本应用内显示",
+  "skydiveLocked": "会话进行中，停止后可以改",
+  "skydivePlayback": "播放语音回复",
+  "skydiveExperiment": "手机任务优先用 Skydive",
+  "skydiveOptions": "高级选项",
+  "skydiveSettings": "允许操作系统设置",
+  "skydiveSettingsHint": "只放行系统设置，金融和安全页面仍受保护",
+  "skydiveContext": "智能界面辅助",
+  "skydiveContextHint": "用屏幕上的控件信息定位和核对操作，只随你的文字指令附上",
+  "skydiveInitialApp": "后台屏先打开的应用",
+  "skydiveInitialAppHint": "例如 com.android.settings",
+  "skydiveTest": "连接自检",
+  "skydiveTesting": "检测中",
+  "skydiveCheck": "自检",
+  "skydivePassed": "连接正常",
+  "skydiveFailed": "自检失败",
+  "skydiveHandshake": "握手 {time} ms",
+  "@skydiveHandshake": {
+    "placeholders": {
+      "time": {
+        "type": "int"
+      }
+    }
+  },
+  "skydiveReady": "就绪 {time} ms",
+  "@skydiveReady": {
+    "placeholders": {
+      "time": {
+        "type": "int"
+      }
+    }
+  },
+  "skydiveUnknownError": "未知错误",
+  "skydiveHintPlan": "请检查套餐和地区是否支持 Skydive。",
+  "skydiveHintAuth": "登录已失效，请通过浏览器重新登录。",
+  "skydiveHintRtc": "实时通道连接失败，如使用代理，请检查 UDP 转发。",
+  "skydiveFrames": "{count} 帧",
+  "@skydiveFrames": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "skydiveForeground": "前台应用 · {name}",
+  "@skydiveForeground": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "skydiveActions": "最近操作",
+  "skydiveClearActions": "清空",
   "slimTitle": "精简模式",
   "slimFooter": "开着的才会出现；关掉的会从侧栏、设置和小技巧里收起。数据都留着，再打开就回来。收起伙伴小屋时，「她一直在」会一起关掉。",
   "slimInterfaceValue": "{mode} · 精简",

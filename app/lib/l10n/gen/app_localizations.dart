@@ -14755,6 +14755,36 @@ abstract class L10n {
   /// **'搜索聊天记录'**
   String get companionLogSearch;
 
+  /// No description provided for @companionLogLatest.
+  ///
+  /// In zh, this message translates to:
+  /// **'回到最新'**
+  String get companionLogLatest;
+
+  /// No description provided for @companionLogProcess.
+  ///
+  /// In zh, this message translates to:
+  /// **'思考与工具'**
+  String get companionLogProcess;
+
+  /// No description provided for @companionStarterDay.
+  ///
+  /// In zh, this message translates to:
+  /// **'想跟你说说我今天'**
+  String get companionStarterDay;
+
+  /// No description provided for @companionStarterPlan.
+  ///
+  /// In zh, this message translates to:
+  /// **'帮我理一理今天要做的事'**
+  String get companionStarterPlan;
+
+  /// No description provided for @companionStarterTale.
+  ///
+  /// In zh, this message translates to:
+  /// **'随便讲点什么给我听'**
+  String get companionStarterTale;
+
   /// No description provided for @companionLogNoMatch.
   ///
   /// In zh, this message translates to:
@@ -15286,7 +15316,7 @@ abstract class L10n {
   /// No description provided for @companionMemoryScope.
   ///
   /// In zh, this message translates to:
-  /// **'保存在{host}，两种模式共用。你可以随时改或忘。'**
+  /// **'保存在{host}'**
   String companionMemoryScope(String host);
 
   /// No description provided for @companionMemoryAdd.
@@ -15334,7 +15364,7 @@ abstract class L10n {
   /// No description provided for @companionMemoryEmptyHint.
   ///
   /// In zh, this message translates to:
-  /// **'聊过的事她会慢慢记住；想让她特别记牢的，直接写在这里就行。'**
+  /// **'聊过的事，她会慢慢记住。'**
   String get companionMemoryEmptyHint;
 
   /// No description provided for @companionMemoryUnsupported.
@@ -15487,12 +15517,6 @@ abstract class L10n {
   /// **'她的模型'**
   String get companionModelTitle;
 
-  /// No description provided for @companionModelFullHint.
-  ///
-  /// In zh, this message translates to:
-  /// **'看屏吐槽、整理记忆也用它'**
-  String get companionModelFullHint;
-
   /// No description provided for @companionModelFlash.
   ///
   /// In zh, this message translates to:
@@ -15612,12 +15636,6 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'电脑那边暂时接不了这次对话。检查连接和更新后再试，或在「对话方式」里换成轻量模式。'**
   String get companionHostUnavailable;
-
-  /// No description provided for @companionMenuRestartLightHint.
-  ///
-  /// In zh, this message translates to:
-  /// **'开始新对话，保留旧记录'**
-  String get companionMenuRestartLightHint;
 
   /// No description provided for @companionMenuRestartLightConfirm.
   ///
@@ -15876,12 +15894,6 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'离开小屋她也在通知栏陪着你，可以直接回她一句。'**
   String get companionAlwaysOnHint;
-
-  /// No description provided for @companionAlwaysOnRunning.
-  ///
-  /// In zh, this message translates to:
-  /// **'她在通知栏里陪着你'**
-  String get companionAlwaysOnRunning;
 
   /// No description provided for @companionAlwaysOnNoNotify.
   ///
@@ -16938,6 +16950,12 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'你还没交代我什么事呢。'**
   String get companionTasksEmpty;
+
+  /// No description provided for @companionTasksEmptyHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'跟我说一句「明早九点叫我」就好。'**
+  String get companionTasksEmptyHint;
 
   /// No description provided for @companionTasksEarlier.
   ///
@@ -19451,6 +19469,30 @@ abstract class L10n {
   /// **'房间背景'**
   String get companionAppearanceBackdrop;
 
+  /// No description provided for @companionAppearanceTalk.
+  ///
+  /// In zh, this message translates to:
+  /// **'聊天样式'**
+  String get companionAppearanceTalk;
+
+  /// No description provided for @companionTalkPage.
+  ///
+  /// In zh, this message translates to:
+  /// **'纯文字'**
+  String get companionTalkPage;
+
+  /// No description provided for @companionTalkBubbles.
+  ///
+  /// In zh, this message translates to:
+  /// **'气泡'**
+  String get companionTalkBubbles;
+
+  /// No description provided for @companionTalkSample.
+  ///
+  /// In zh, this message translates to:
+  /// **'好呀。\n\n慢慢说，我听着呢。'**
+  String get companionTalkSample;
+
   /// No description provided for @companionBackdropTheme.
   ///
   /// In zh, this message translates to:
@@ -19552,12 +19594,6 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'绑定已有会话'**
   String get companionBindSessionTitle;
-
-  /// No description provided for @companionBindSessionHint.
-  ///
-  /// In zh, this message translates to:
-  /// **'切回之前留在主机上的伙伴小屋对话'**
-  String get companionBindSessionHint;
 
   /// No description provided for @companionBindSessionSheetHint.
   ///
@@ -19745,6 +19781,528 @@ abstract class L10n {
   /// **'连上有 Agent 的设备，就能在这里选。'**
   String get companionHiveHelpersNobody;
 
+  /// No description provided for @companionToolHiveLook.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看蜂巢'**
+  String get companionToolHiveLook;
+
+  /// No description provided for @companionToolHiveStart.
+  ///
+  /// In zh, this message translates to:
+  /// **'拉蜂巢群'**
+  String get companionToolHiveStart;
+
+  /// No description provided for @companionToolHiveSay.
+  ///
+  /// In zh, this message translates to:
+  /// **'群内发言'**
+  String get companionToolHiveSay;
+
+  /// No description provided for @companionToolHiveAnswer.
+  ///
+  /// In zh, this message translates to:
+  /// **'转达决定'**
+  String get companionToolHiveAnswer;
+
+  /// No description provided for @companionToolHiveStop.
+  ///
+  /// In zh, this message translates to:
+  /// **'停止群任务'**
+  String get companionToolHiveStop;
+
+  /// No description provided for @companionToolHiveInvite.
+  ///
+  /// In zh, this message translates to:
+  /// **'邀请入群'**
+  String get companionToolHiveInvite;
+
+  /// No description provided for @companionToolHiveKick.
+  ///
+  /// In zh, this message translates to:
+  /// **'移出成员'**
+  String get companionToolHiveKick;
+
+  /// No description provided for @companionToolHiveConfig.
+  ///
+  /// In zh, this message translates to:
+  /// **'调整成员配置'**
+  String get companionToolHiveConfig;
+
+  /// No description provided for @companionToolHiveTask.
+  ///
+  /// In zh, this message translates to:
+  /// **'管理群任务'**
+  String get companionToolHiveTask;
+
+  /// No description provided for @companionToolHiveDelete.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除蜂巢群'**
+  String get companionToolHiveDelete;
+
+  /// No description provided for @companionToolRemember.
+  ///
+  /// In zh, this message translates to:
+  /// **'记住这件事'**
+  String get companionToolRemember;
+
+  /// No description provided for @companionToolRecall.
+  ///
+  /// In zh, this message translates to:
+  /// **'翻看记忆'**
+  String get companionToolRecall;
+
+  /// No description provided for @companionToolForget.
+  ///
+  /// In zh, this message translates to:
+  /// **'忘掉记录'**
+  String get companionToolForget;
+
+  /// No description provided for @companionToolReminder.
+  ///
+  /// In zh, this message translates to:
+  /// **'设个提醒'**
+  String get companionToolReminder;
+
+  /// No description provided for @companionToolPhotos.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看相册'**
+  String get companionToolPhotos;
+
+  /// No description provided for @companionToolMapOpen.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开地图'**
+  String get companionToolMapOpen;
+
+  /// No description provided for @companionToolHiveLookCounts.
+  ///
+  /// In zh, this message translates to:
+  /// **'{devices} 台设备 · {rooms} 个群'**
+  String companionToolHiveLookCounts(int devices, int rooms);
+
+  /// No description provided for @companionToolHiveLookFullCounts.
+  ///
+  /// In zh, this message translates to:
+  /// **'{devices} 台设备 · {agents} 个 Agent · {rooms} 个群'**
+  String companionToolHiveLookFullCounts(int devices, int agents, int rooms);
+
+  /// No description provided for @companionToolBadgeJoined.
+  ///
+  /// In zh, this message translates to:
+  /// **'+ 入群'**
+  String get companionToolBadgeJoined;
+
+  /// No description provided for @companionToolBadgeRemoved.
+  ///
+  /// In zh, this message translates to:
+  /// **'- 移出'**
+  String get companionToolBadgeRemoved;
+
+  /// No description provided for @companionToolBadgeResetSession.
+  ///
+  /// In zh, this message translates to:
+  /// **'重开会话'**
+  String get companionToolBadgeResetSession;
+
+  /// No description provided for @companionToolBadgeTaskCreated.
+  ///
+  /// In zh, this message translates to:
+  /// **'新增任务'**
+  String get companionToolBadgeTaskCreated;
+
+  /// No description provided for @companionToolBadgeTaskAssigned.
+  ///
+  /// In zh, this message translates to:
+  /// **'指派任务'**
+  String get companionToolBadgeTaskAssigned;
+
+  /// No description provided for @companionToolBadgeWatching.
+  ///
+  /// In zh, this message translates to:
+  /// **'盯紧中'**
+  String get companionToolBadgeWatching;
+
+  /// No description provided for @companionToolBadgeUnwatched.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消盯紧'**
+  String get companionToolBadgeUnwatched;
+
+  /// No description provided for @companionToolBadgeDefault.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复默认'**
+  String get companionToolBadgeDefault;
+
+  /// No description provided for @companionToolBadgeStopped.
+  ///
+  /// In zh, this message translates to:
+  /// **'已停止所有成员'**
+  String get companionToolBadgeStopped;
+
+  /// No description provided for @companionToolBadgeDeleted.
+  ///
+  /// In zh, this message translates to:
+  /// **'已删除群聊'**
+  String get companionToolBadgeDeleted;
+
+  /// No description provided for @companionToolOpenRoom.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开群聊'**
+  String get companionToolOpenRoom;
+
+  /// No description provided for @companionToolCatHive.
+  ///
+  /// In zh, this message translates to:
+  /// **'蜂巢管理 {count} 项'**
+  String companionToolCatHive(int count);
+
+  /// No description provided for @companionToolCatMemory.
+  ///
+  /// In zh, this message translates to:
+  /// **'记忆 {count} 项'**
+  String companionToolCatMemory(int count);
+
+  /// No description provided for @companionToolCatDevice.
+  ///
+  /// In zh, this message translates to:
+  /// **'本机操作 {count} 项'**
+  String companionToolCatDevice(int count);
+
+  /// No description provided for @companionToolCatHost.
+  ///
+  /// In zh, this message translates to:
+  /// **'主机操作 {count} 项'**
+  String companionToolCatHost(int count);
+
+  /// No description provided for @companionToolFailedCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 项失败'**
+  String companionToolFailedCount(int count);
+
+  /// No description provided for @companionToolNeedsApproval.
+  ///
+  /// In zh, this message translates to:
+  /// **'等待你的确认'**
+  String get companionToolNeedsApproval;
+
+  /// No description provided for @companionToolFieldRoom.
+  ///
+  /// In zh, this message translates to:
+  /// **'群聊'**
+  String get companionToolFieldRoom;
+
+  /// No description provided for @companionToolFieldMember.
+  ///
+  /// In zh, this message translates to:
+  /// **'成员'**
+  String get companionToolFieldMember;
+
+  /// No description provided for @companionToolFieldMembers.
+  ///
+  /// In zh, this message translates to:
+  /// **'成员'**
+  String get companionToolFieldMembers;
+
+  /// No description provided for @companionToolFieldDevice.
+  ///
+  /// In zh, this message translates to:
+  /// **'设备'**
+  String get companionToolFieldDevice;
+
+  /// No description provided for @companionToolFieldModel.
+  ///
+  /// In zh, this message translates to:
+  /// **'模型'**
+  String get companionToolFieldModel;
+
+  /// No description provided for @companionToolFieldEffort.
+  ///
+  /// In zh, this message translates to:
+  /// **'思考深度'**
+  String get companionToolFieldEffort;
+
+  /// No description provided for @companionToolFieldCwd.
+  ///
+  /// In zh, this message translates to:
+  /// **'工作目录'**
+  String get companionToolFieldCwd;
+
+  /// No description provided for @companionToolFieldMode.
+  ///
+  /// In zh, this message translates to:
+  /// **'权限'**
+  String get companionToolFieldMode;
+
+  /// No description provided for @companionToolFieldTask.
+  ///
+  /// In zh, this message translates to:
+  /// **'任务'**
+  String get companionToolFieldTask;
+
+  /// No description provided for @companionToolFieldMessage.
+  ///
+  /// In zh, this message translates to:
+  /// **'内容'**
+  String get companionToolFieldMessage;
+
+  /// No description provided for @companionToolFieldReset.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话'**
+  String get companionToolFieldReset;
+
+  /// No description provided for @companionToolFieldCandidates.
+  ///
+  /// In zh, this message translates to:
+  /// **'同名成员'**
+  String get companionToolFieldCandidates;
+
+  /// No description provided for @companionHiveModeSplit.
+  ///
+  /// In zh, this message translates to:
+  /// **'分工'**
+  String get companionHiveModeSplit;
+
+  /// No description provided for @companionHiveModeEach.
+  ///
+  /// In zh, this message translates to:
+  /// **'各自答'**
+  String get companionHiveModeEach;
+
+  /// No description provided for @companionHiveStateWorking.
+  ///
+  /// In zh, this message translates to:
+  /// **'进行中'**
+  String get companionHiveStateWorking;
+
+  /// No description provided for @companionHiveStateDecide.
+  ///
+  /// In zh, this message translates to:
+  /// **'等你决定'**
+  String get companionHiveStateDecide;
+
+  /// No description provided for @companionHiveStateApprove.
+  ///
+  /// In zh, this message translates to:
+  /// **'等你允许'**
+  String get companionHiveStateApprove;
+
+  /// No description provided for @companionHiveStatePaused.
+  ///
+  /// In zh, this message translates to:
+  /// **'已暂停'**
+  String get companionHiveStatePaused;
+
+  /// No description provided for @companionHiveStateDone.
+  ///
+  /// In zh, this message translates to:
+  /// **'已完成'**
+  String get companionHiveStateDone;
+
+  /// No description provided for @companionHiveStateIdle.
+  ///
+  /// In zh, this message translates to:
+  /// **'待命中'**
+  String get companionHiveStateIdle;
+
+  /// No description provided for @companionHiveActionEnter.
+  ///
+  /// In zh, this message translates to:
+  /// **'进群聊'**
+  String get companionHiveActionEnter;
+
+  /// No description provided for @companionHiveActionStop.
+  ///
+  /// In zh, this message translates to:
+  /// **'停下'**
+  String get companionHiveActionStop;
+
+  /// No description provided for @companionHiveActionResume.
+  ///
+  /// In zh, this message translates to:
+  /// **'继续'**
+  String get companionHiveActionResume;
+
+  /// No description provided for @companionHiveResumePrompt.
+  ///
+  /// In zh, this message translates to:
+  /// **'继续刚才的工作吧'**
+  String get companionHiveResumePrompt;
+
+  /// No description provided for @companionHiveWatchOn.
+  ///
+  /// In zh, this message translates to:
+  /// **'盯紧中'**
+  String get companionHiveWatchOn;
+
+  /// No description provided for @companionHiveWatchOff.
+  ///
+  /// In zh, this message translates to:
+  /// **'盯紧'**
+  String get companionHiveWatchOff;
+
+  /// No description provided for @companionHiveActionReport.
+  ///
+  /// In zh, this message translates to:
+  /// **'让伙伴汇报'**
+  String get companionHiveActionReport;
+
+  /// No description provided for @companionHiveAskStatusPrompt.
+  ///
+  /// In zh, this message translates to:
+  /// **'帮我看看「{room}」现在进展怎么样'**
+  String companionHiveAskStatusPrompt(String room);
+
+  /// No description provided for @companionHiveMoreRooms.
+  ///
+  /// In zh, this message translates to:
+  /// **'+{count} 个群'**
+  String companionHiveMoreRooms(int count);
+
+  /// No description provided for @companionHiveAddMember.
+  ///
+  /// In zh, this message translates to:
+  /// **'加成员'**
+  String get companionHiveAddMember;
+
+  /// No description provided for @companionHiveHubTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'蜂巢指挥台'**
+  String get companionHiveHubTitle;
+
+  /// No description provided for @companionHiveAutoApprove.
+  ///
+  /// In zh, this message translates to:
+  /// **'免审批模式'**
+  String get companionHiveAutoApprove;
+
+  /// No description provided for @companionHiveAutoApproveOnHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'已开启：伙伴执行增删成员、改权限和删群不再逐次确认'**
+  String get companionHiveAutoApproveOnHint;
+
+  /// No description provided for @companionHiveAutoApproveOffHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'移出成员、删群或开启全部放行前，会先请你确认'**
+  String get companionHiveAutoApproveOffHint;
+
+  /// No description provided for @companionHiveHubDevices.
+  ///
+  /// In zh, this message translates to:
+  /// **'在线设备与负载'**
+  String get companionHiveHubDevices;
+
+  /// No description provided for @companionHiveHubNewRoom.
+  ///
+  /// In zh, this message translates to:
+  /// **'新建蜂巢群'**
+  String get companionHiveHubNewRoom;
+
+  /// No description provided for @companionHiveHubRooms.
+  ///
+  /// In zh, this message translates to:
+  /// **'活跃与关注的群'**
+  String get companionHiveHubRooms;
+
+  /// No description provided for @companionHiveHubEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有活跃的蜂巢群'**
+  String get companionHiveHubEmpty;
+
+  /// No description provided for @companionHiveHubEmptySub.
+  ///
+  /// In zh, this message translates to:
+  /// **'拉几个 Agent 进群分工协作，或直接对伙伴说想做成什么。'**
+  String get companionHiveHubEmptySub;
+
+  /// No description provided for @companionHiveHubDeviceLoad.
+  ///
+  /// In zh, this message translates to:
+  /// **'{agents} 在线 · {busy} 在忙'**
+  String companionHiveHubDeviceLoad(int agents, int busy);
+
+  /// No description provided for @companionHiveHubDeviceIdle.
+  ///
+  /// In zh, this message translates to:
+  /// **'{agents} 在线 · 空闲'**
+  String companionHiveHubDeviceIdle(int agents);
+
+  /// No description provided for @companionHiveHubDeviceOffline.
+  ///
+  /// In zh, this message translates to:
+  /// **'未连接'**
+  String get companionHiveHubDeviceOffline;
+
+  /// No description provided for @companionHiveHubOpenMap.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开完整蜂巢地图'**
+  String get companionHiveHubOpenMap;
+
+  /// No description provided for @companionHiveBadgeLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'蜂巢，{rooms} 个活跃群'**
+  String companionHiveBadgeLabel(int rooms);
+
+  /// No description provided for @companionHiveBadgeAttention.
+  ///
+  /// In zh, this message translates to:
+  /// **'蜂巢，{count} 项待处理'**
+  String companionHiveBadgeAttention(int count);
+
+  /// No description provided for @companionProcessShowTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'显示思考与工具过程'**
+  String get companionProcessShowTitle;
+
+  /// No description provided for @companionProcessToggleShow.
+  ///
+  /// In zh, this message translates to:
+  /// **'显示思考与工具过程'**
+  String get companionProcessToggleShow;
+
+  /// No description provided for @companionProcessToggleHide.
+  ///
+  /// In zh, this message translates to:
+  /// **'隐藏思考与工具过程'**
+  String get companionProcessToggleHide;
+
+  /// No description provided for @companionProcessThinkingHeader.
+  ///
+  /// In zh, this message translates to:
+  /// **'思考过程'**
+  String get companionProcessThinkingHeader;
+
+  /// No description provided for @companionProcessThinkingSpan.
+  ///
+  /// In zh, this message translates to:
+  /// **'思考 {span}'**
+  String companionProcessThinkingSpan(String span);
+
+  /// No description provided for @companionProcessThinkingActive.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在思考…'**
+  String get companionProcessThinkingActive;
+
+  /// No description provided for @companionProcessToolsHeader.
+  ///
+  /// In zh, this message translates to:
+  /// **'调用过程 · {count} 步'**
+  String companionProcessToolsHeader(int count);
+
   /// No description provided for @computerThisComputer.
   ///
   /// In zh, this message translates to:
@@ -19820,7 +20378,7 @@ abstract class L10n {
   /// No description provided for @computerPairEntry.
   ///
   /// In zh, this message translates to:
-  /// **'扫码配对电脑'**
+  /// **'扫一扫连接电脑'**
   String get computerPairEntry;
 
   /// No description provided for @computerPairSubtitle.
@@ -19888,6 +20446,138 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'名称'**
   String get computerRename;
+
+  /// No description provided for @computerScanConnectSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'支持桌面版配对码与 DSH Remote 二维码，自动识别'**
+  String get computerScanConnectSubtitle;
+
+  /// No description provided for @computerErrRelayAuth.
+  ///
+  /// In zh, this message translates to:
+  /// **'{name} 的中继访问令牌无效或未提供，请检查令牌后重新配对。'**
+  String computerErrRelayAuth(String name);
+
+  /// No description provided for @computerErrRelayBusy.
+  ///
+  /// In zh, this message translates to:
+  /// **'{name} 的中继连接数已满，请稍后重试。'**
+  String computerErrRelayBusy(String name);
+
+  /// No description provided for @computerPairRelay.
+  ///
+  /// In zh, this message translates to:
+  /// **'中继'**
+  String get computerPairRelay;
+
+  /// No description provided for @computerPairRelayTokenTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'需要中继访问令牌'**
+  String get computerPairRelayTokenTitle;
+
+  /// No description provided for @computerPairRelayTokenBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'该自建中继启用了访问令牌校验。请输入中继令牌以继续配对，令牌仅保存在本机安全存储中。'**
+  String get computerPairRelayTokenBody;
+
+  /// No description provided for @computerPairRelayTokenHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'输入中继访问令牌'**
+  String get computerPairRelayTokenHint;
+
+  /// No description provided for @computerPairRelayTokenSubmit.
+  ///
+  /// In zh, this message translates to:
+  /// **'继续配对'**
+  String get computerPairRelayTokenSubmit;
+
+  /// No description provided for @computerPairErrRelayAuthInvalid.
+  ///
+  /// In zh, this message translates to:
+  /// **'中继访问令牌无效，请检查后重试。'**
+  String get computerPairErrRelayAuthInvalid;
+
+  /// No description provided for @computerPairErrRelayBusy.
+  ///
+  /// In zh, this message translates to:
+  /// **'中继当前连接数已达上限，请稍后再试。'**
+  String get computerPairErrRelayBusy;
+
+  /// No description provided for @computerPairErrRelayUnreachable.
+  ///
+  /// In zh, this message translates to:
+  /// **'连不上这台电脑。请确认它在线，且中继服务可用。'**
+  String get computerPairErrRelayUnreachable;
+
+  /// No description provided for @computerRelayUrlLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'自建中继地址（可选）'**
+  String get computerRelayUrlLabel;
+
+  /// No description provided for @computerRelayUrlHelp.
+  ///
+  /// In zh, this message translates to:
+  /// **'留空仅走局域网；免登录，不依赖 DSH Remote'**
+  String get computerRelayUrlHelp;
+
+  /// No description provided for @computerRelayTokenLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'中继访问令牌（可选）'**
+  String get computerRelayTokenLabel;
+
+  /// No description provided for @computerScopeLanOnly.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅局域网'**
+  String get computerScopeLanOnly;
+
+  /// No description provided for @computerScopeCrossNetwork.
+  ///
+  /// In zh, this message translates to:
+  /// **'支持跨网'**
+  String get computerScopeCrossNetwork;
+
+  /// No description provided for @computerScopeRelay.
+  ///
+  /// In zh, this message translates to:
+  /// **'自建中继'**
+  String get computerScopeRelay;
+
+  /// No description provided for @computerPairScope.
+  ///
+  /// In zh, this message translates to:
+  /// **'范围'**
+  String get computerPairScope;
+
+  /// No description provided for @computerPairLanOnlyHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前二维码仅支持同一局域网直连；如需移动网络跨网访问，请在电脑端「设备」开启「自建中继（免登录）」或登录「DSH Remote」。'**
+  String get computerPairLanOnlyHint;
+
+  /// No description provided for @computerPairRelayCrossNetHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'同一局域网优先直连，切到外部网络时自动经自建中继端到端加密连接。'**
+  String get computerPairRelayCrossNetHint;
+
+  /// No description provided for @computerSectionLanOnlyFooter.
+  ///
+  /// In zh, this message translates to:
+  /// **'标有「仅局域网」的电脑需与手机同 Wi-Fi；如需外出跨网，请在电脑端「设备」开启自建中继（免登录）或登录 DSH Remote，也可点右侧设置补填中继地址。'**
+  String get computerSectionLanOnlyFooter;
+
+  /// No description provided for @computerPairedLanOnlyNotice.
+  ///
+  /// In zh, this message translates to:
+  /// **'已连接「{name}」（仅局域网）· 跨网请在电脑端开启自建中继或 DSH Remote'**
+  String computerPairedLanOnlyNotice(String name);
 
   /// No description provided for @desktopChats.
   ///
@@ -20660,7 +21350,7 @@ abstract class L10n {
   /// No description provided for @desktopPhoneStep3.
   ///
   /// In zh, this message translates to:
-  /// **'同一局域网直连，外出自动切换加密中继'**
+  /// **'同一局域网即扫即连；如需外出跨网，可在「设备」开启自建中继或 DSH Remote'**
   String get desktopPhoneStep3;
 
   /// No description provided for @desktopFirewallAllowed.
@@ -20710,6 +21400,342 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'新版本 {version} 已就绪'**
   String desktopUpdateReadyPill(String version);
+
+  /// No description provided for @desktopCrossNetworkSection.
+  ///
+  /// In zh, this message translates to:
+  /// **'跨网连接'**
+  String get desktopCrossNetworkSection;
+
+  /// No description provided for @desktopRelayTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'自建中继'**
+  String get desktopRelayTitle;
+
+  /// No description provided for @desktopRelayNoLoginBadge.
+  ///
+  /// In zh, this message translates to:
+  /// **'免登录'**
+  String get desktopRelayNoLoginBadge;
+
+  /// No description provided for @desktopRelayHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'无需账号，填自己的中继地址即可跨网加密直连'**
+  String get desktopRelayHint;
+
+  /// No description provided for @desktopRelayDeployNote.
+  ///
+  /// In zh, this message translates to:
+  /// **'支持 Docker 或 Cloudflare Worker 独立部署，不依赖 DSH Remote'**
+  String get desktopRelayDeployNote;
+
+  /// No description provided for @desktopRelayStatusOff.
+  ///
+  /// In zh, this message translates to:
+  /// **'已关闭'**
+  String get desktopRelayStatusOff;
+
+  /// No description provided for @desktopRelayStatusStandby.
+  ///
+  /// In zh, this message translates to:
+  /// **'待机'**
+  String get desktopRelayStatusStandby;
+
+  /// No description provided for @desktopRelayStatusConnecting.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在连接…'**
+  String get desktopRelayStatusConnecting;
+
+  /// No description provided for @desktopRelayStatusConnected.
+  ///
+  /// In zh, this message translates to:
+  /// **'已连接'**
+  String get desktopRelayStatusConnected;
+
+  /// No description provided for @desktopRelayStatusError.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接出错'**
+  String get desktopRelayStatusError;
+
+  /// No description provided for @desktopRelayConfigure.
+  ///
+  /// In zh, this message translates to:
+  /// **'配置'**
+  String get desktopRelayConfigure;
+
+  /// No description provided for @desktopRelayUrlLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'中继地址'**
+  String get desktopRelayUrlLabel;
+
+  /// No description provided for @desktopRelayUrlHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'https://relay.example.com'**
+  String get desktopRelayUrlHint;
+
+  /// No description provided for @desktopRelayInvalidUrl.
+  ///
+  /// In zh, this message translates to:
+  /// **'请输入有效的 https:// 中继地址（仅本机或局域网允许 http://）'**
+  String get desktopRelayInvalidUrl;
+
+  /// No description provided for @desktopRelayTokenLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'访问令牌（可选）'**
+  String get desktopRelayTokenLabel;
+
+  /// No description provided for @desktopRelayTokenHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅中继启用 RELAY_TOKEN 时填写'**
+  String get desktopRelayTokenHint;
+
+  /// No description provided for @desktopRelayTokenKeepHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'已配置，留空保持不变'**
+  String get desktopRelayTokenKeepHint;
+
+  /// No description provided for @desktopRelayTokenConfigured.
+  ///
+  /// In zh, this message translates to:
+  /// **'已配置令牌'**
+  String get desktopRelayTokenConfigured;
+
+  /// No description provided for @desktopRelayTokenClear.
+  ///
+  /// In zh, this message translates to:
+  /// **'清除令牌'**
+  String get desktopRelayTokenClear;
+
+  /// No description provided for @desktopRelayTokenWillClear.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存后将清除已配置令牌'**
+  String get desktopRelayTokenWillClear;
+
+  /// No description provided for @desktopRelaySaveFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'没能保存中继配置，请稍后再试'**
+  String get desktopRelaySaveFailed;
+
+  /// No description provided for @desktopJoinRelayTokenBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'该链接指向的中继需要访问令牌，请输入后继续加入。'**
+  String get desktopJoinRelayTokenBody;
+
+  /// No description provided for @desktopJoinRelayAuthFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'中继访问令牌无效，没能加入'**
+  String get desktopJoinRelayAuthFailed;
+
+  /// No description provided for @desktopRemoteAccountTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'DSH Remote'**
+  String get desktopRemoteAccountTitle;
+
+  /// No description provided for @desktopRemoteOptionalBadge.
+  ///
+  /// In zh, this message translates to:
+  /// **'可选'**
+  String get desktopRemoteOptionalBadge;
+
+  /// No description provided for @desktopRemoteAccountHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'用同一账号跨网连多台电脑，也支持自建服务端'**
+  String get desktopRemoteAccountHint;
+
+  /// No description provided for @desktopRemoteHostOnline.
+  ///
+  /// In zh, this message translates to:
+  /// **'主机已上线'**
+  String get desktopRemoteHostOnline;
+
+  /// No description provided for @desktopRemoteHostOnlyBadge.
+  ///
+  /// In zh, this message translates to:
+  /// **'配对主机模式'**
+  String get desktopRemoteHostOnlyBadge;
+
+  /// No description provided for @desktopRemoteHostOnlyHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前通过手机扫码配对上线，手机可远程连接此电脑；完整账号登录后可加入其他主机的蜂巢'**
+  String get desktopRemoteHostOnlyHint;
+
+  /// No description provided for @desktopRemoteServerLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'服务器地址'**
+  String get desktopRemoteServerLabel;
+
+  /// No description provided for @desktopRemoteServerApply.
+  ///
+  /// In zh, this message translates to:
+  /// **'应用'**
+  String get desktopRemoteServerApply;
+
+  /// No description provided for @desktopRemoteInvalidServer.
+  ///
+  /// In zh, this message translates to:
+  /// **'请输入有效的 https:// 服务器地址（仅本机或局域网允许 http://）'**
+  String get desktopRemoteInvalidServer;
+
+  /// No description provided for @desktopRemoteOAuthWaiting.
+  ///
+  /// In zh, this message translates to:
+  /// **'请在浏览器中完成授权登录…'**
+  String get desktopRemoteOAuthWaiting;
+
+  /// No description provided for @desktopRemotePairStart.
+  ///
+  /// In zh, this message translates to:
+  /// **'手机扫码配对'**
+  String get desktopRemotePairStart;
+
+  /// No description provided for @desktopRemotePairQrHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'用手机版 DSH Go 扫一扫，输入手机上显示的 8 位验证码完成绑定'**
+  String get desktopRemotePairQrHint;
+
+  /// No description provided for @desktopRemotePairClaimedBy.
+  ///
+  /// In zh, this message translates to:
+  /// **'已由「{name}」扫码'**
+  String desktopRemotePairClaimedBy(String name);
+
+  /// No description provided for @desktopRemotePairCodeHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'输入 8 位验证码'**
+  String get desktopRemotePairCodeHint;
+
+  /// No description provided for @desktopRemotePairConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认绑定'**
+  String get desktopRemotePairConfirm;
+
+  /// No description provided for @desktopRemotePasswordLogin.
+  ///
+  /// In zh, this message translates to:
+  /// **'邮箱密码登录'**
+  String get desktopRemotePasswordLogin;
+
+  /// No description provided for @desktopRemote2faHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'请输入两步验证码'**
+  String get desktopRemote2faHint;
+
+  /// No description provided for @desktopRemote2faSubmit.
+  ///
+  /// In zh, this message translates to:
+  /// **'验证并登录'**
+  String get desktopRemote2faSubmit;
+
+  /// No description provided for @desktopRemoteSiblingHosts.
+  ///
+  /// In zh, this message translates to:
+  /// **'同账号的其他主机'**
+  String get desktopRemoteSiblingHosts;
+
+  /// No description provided for @desktopRemoteNoSiblingHosts.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无其他主机，点刷新获取最新列表'**
+  String get desktopRemoteNoSiblingHosts;
+
+  /// No description provided for @desktopRemoteJoinHive.
+  ///
+  /// In zh, this message translates to:
+  /// **'加入蜂巢'**
+  String get desktopRemoteJoinHive;
+
+  /// No description provided for @desktopRemoteDisconnectHive.
+  ///
+  /// In zh, this message translates to:
+  /// **'断开'**
+  String get desktopRemoteDisconnectHive;
+
+  /// No description provided for @desktopRemoteInHive.
+  ///
+  /// In zh, this message translates to:
+  /// **'已加入蜂巢'**
+  String get desktopRemoteInHive;
+
+  /// No description provided for @desktopRemoteActionFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'操作没能完成，请稍后重试'**
+  String get desktopRemoteActionFailed;
+
+  /// No description provided for @desktopRemoteCollapse.
+  ///
+  /// In zh, this message translates to:
+  /// **'收起'**
+  String get desktopRemoteCollapse;
+
+  /// No description provided for @desktopSshTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'SSH 主机'**
+  String get desktopSshTitle;
+
+  /// No description provided for @desktopSshHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'直连自有服务器，无需中继，也可免装 DSH'**
+  String get desktopSshHint;
+
+  /// No description provided for @desktopSshLeaveHive.
+  ///
+  /// In zh, this message translates to:
+  /// **'移出蜂巢'**
+  String get desktopSshLeaveHive;
+
+  /// No description provided for @desktopSshHiveEnabled.
+  ///
+  /// In zh, this message translates to:
+  /// **'已启用蜂巢'**
+  String get desktopSshHiveEnabled;
+
+  /// No description provided for @desktopSshHiveUnverified.
+  ///
+  /// In zh, this message translates to:
+  /// **'待验证指纹'**
+  String get desktopSshHiveUnverified;
+
+  /// No description provided for @desktopPairScopeLanOnly.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前二维码仅限局域网 · 开启右侧「自建中继」或「DSH Remote」即可跨网'**
+  String get desktopPairScopeLanOnly;
+
+  /// No description provided for @desktopPairScopeRelay.
+  ///
+  /// In zh, this message translates to:
+  /// **'已附带自建中继 · 支持跨网连接'**
+  String get desktopPairScopeRelay;
+
+  /// No description provided for @desktopPairScopeLanWithRemote.
+  ///
+  /// In zh, this message translates to:
+  /// **'二维码仅局域网 · 已通过 DSH Remote 支持跨网'**
+  String get desktopPairScopeLanWithRemote;
 
   /// No description provided for @desktopWindowTrayHardwareRender.
   ///
@@ -26630,8 +27656,8 @@ abstract class L10n {
   /// No description provided for @hiveBackToNow.
   ///
   /// In zh, this message translates to:
-  /// **'{time} · 回到现在'**
-  String hiveBackToNow(String time);
+  /// **'回到现在'**
+  String get hiveBackToNow;
 
   /// No description provided for @hiveJustNow.
   ///
@@ -27119,6 +28145,42 @@ abstract class L10n {
   /// **'收起'**
   String get roomLess;
 
+  /// No description provided for @roomAsks.
+  ///
+  /// In zh, this message translates to:
+  /// **'{who} 问 {to}'**
+  String roomAsks(String who, String to);
+
+  /// No description provided for @roomReplies.
+  ///
+  /// In zh, this message translates to:
+  /// **'{who} 回复 {to}'**
+  String roomReplies(String who, String to);
+
+  /// No description provided for @roomTells.
+  ///
+  /// In zh, this message translates to:
+  /// **'{who} 对 {to} 说'**
+  String roomTells(String who, String to);
+
+  /// No description provided for @roomAsksYou.
+  ///
+  /// In zh, this message translates to:
+  /// **'{who} 问你'**
+  String roomAsksYou(String who);
+
+  /// No description provided for @roomRepliesYou.
+  ///
+  /// In zh, this message translates to:
+  /// **'{who} 回复你'**
+  String roomRepliesYou(String who);
+
+  /// No description provided for @roomTellsYou.
+  ///
+  /// In zh, this message translates to:
+  /// **'{who} 对你说'**
+  String roomTellsYou(String who);
+
   /// No description provided for @roomWorking.
   ///
   /// In zh, this message translates to:
@@ -27242,7 +28304,7 @@ abstract class L10n {
   /// No description provided for @hiveNewRoomSplit.
   ///
   /// In zh, this message translates to:
-  /// **'{agent} 先看怎么分，别的来认领。可按成员单独设置权限，进群后也能随时改。'**
+  /// **'{agent} 先看怎么分，别的来认领。'**
   String hiveNewRoomSplit(String agent);
 
   /// No description provided for @hiveNewRoomFirst.
@@ -27254,13 +28316,13 @@ abstract class L10n {
   /// No description provided for @hiveNewRoomSplitWith.
   ///
   /// In zh, this message translates to:
-  /// **'{agent} 先看怎么分，{others} 同时开始熟悉情况，别的来认领。可按成员单独设置权限，进群后也能随时改。'**
+  /// **'{agent} 先看怎么分，{others} 同时开始熟悉情况，别的来认领。'**
   String hiveNewRoomSplitWith(String agent, String others);
 
   /// No description provided for @hiveNewRoomEach.
   ///
   /// In zh, this message translates to:
-  /// **'互相看不到，都答完了由 {agent} 合成一个结论。可按成员单独设置权限。'**
+  /// **'互相看不到，都答完了由 {agent} 合成一个结论。'**
   String hiveNewRoomEach(String agent);
 
   /// No description provided for @hiveNewRoomElsewhere.
@@ -27419,6 +28481,18 @@ abstract class L10n {
   /// **'刚才：{what}'**
   String roomLiveBefore(String what);
 
+  /// No description provided for @roomLatest.
+  ///
+  /// In zh, this message translates to:
+  /// **'回到最新'**
+  String get roomLatest;
+
+  /// No description provided for @roomMadeCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 个文件'**
+  String roomMadeCount(int count);
+
   /// No description provided for @roomMade.
   ///
   /// In zh, this message translates to:
@@ -27443,12 +28517,6 @@ abstract class L10n {
   /// **'正在进行'**
   String get hiveNowTitle;
 
-  /// No description provided for @hiveLastHourCount.
-  ///
-  /// In zh, this message translates to:
-  /// **'{count} 条动态'**
-  String hiveLastHourCount(int count);
-
   /// No description provided for @roomDigestProgress.
   ///
   /// In zh, this message translates to:
@@ -27466,12 +28534,6 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'等你'**
   String get roomDigestYours;
-
-  /// No description provided for @roomDigestNothing.
-  ///
-  /// In zh, this message translates to:
-  /// **'还没有做完的事'**
-  String get roomDigestNothing;
 
   /// No description provided for @roomDigestSilent.
   ///
@@ -27784,6 +28846,138 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'已配对 {name}'**
   String hivePairSshNodeDone(String name);
+
+  /// No description provided for @roomAddMember.
+  ///
+  /// In zh, this message translates to:
+  /// **'添加成员'**
+  String get roomAddMember;
+
+  /// No description provided for @roomAddMemberAction.
+  ///
+  /// In zh, this message translates to:
+  /// **'添加到群'**
+  String get roomAddMemberAction;
+
+  /// No description provided for @roomNoMembers.
+  ///
+  /// In zh, this message translates to:
+  /// **'群里还没有成员'**
+  String get roomNoMembers;
+
+  /// No description provided for @roomNoMembersAbout.
+  ///
+  /// In zh, this message translates to:
+  /// **'添加一位 Agent 即可继续协作'**
+  String get roomNoMembersAbout;
+
+  /// No description provided for @roomSeatConfigure.
+  ///
+  /// In zh, this message translates to:
+  /// **'配置成员'**
+  String get roomSeatConfigure;
+
+  /// No description provided for @roomSeatConfigureAbout.
+  ///
+  /// In zh, this message translates to:
+  /// **'调整昵称、模型、思考深度、工作目录与权限'**
+  String get roomSeatConfigureAbout;
+
+  /// No description provided for @roomSeatConfigureTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'配置 {name}'**
+  String roomSeatConfigureTitle(String name);
+
+  /// No description provided for @roomMemberBackend.
+  ///
+  /// In zh, this message translates to:
+  /// **'选择 Agent'**
+  String get roomMemberBackend;
+
+  /// No description provided for @roomMemberBackendHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'可重复添加同一个 Agent，每个实例独立对话与配置'**
+  String get roomMemberBackendHint;
+
+  /// No description provided for @roomMemberNameLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'成员昵称'**
+  String get roomMemberNameLabel;
+
+  /// No description provided for @roomMemberNameHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'留空将自动分配昵称'**
+  String get roomMemberNameHint;
+
+  /// No description provided for @roomMemberNameInvalidAt.
+  ///
+  /// In zh, this message translates to:
+  /// **'昵称不能包含 @'**
+  String get roomMemberNameInvalidAt;
+
+  /// No description provided for @roomMemberModelCustomHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'留空跟随默认，或输入模型 ID'**
+  String get roomMemberModelCustomHint;
+
+  /// No description provided for @roomMemberModelCustom.
+  ///
+  /// In zh, this message translates to:
+  /// **'自定义模型 ID'**
+  String get roomMemberModelCustom;
+
+  /// No description provided for @roomMemberCwdFollowRoom.
+  ///
+  /// In zh, this message translates to:
+  /// **'跟随群目录'**
+  String get roomMemberCwdFollowRoom;
+
+  /// No description provided for @roomMemberCwdBrowse.
+  ///
+  /// In zh, this message translates to:
+  /// **'浏览目录'**
+  String get roomMemberCwdBrowse;
+
+  /// No description provided for @roomMemberCwdPathHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'留空跟随群目录，或输入路径'**
+  String get roomMemberCwdPathHint;
+
+  /// No description provided for @roomMemberCwdResetNote.
+  ///
+  /// In zh, this message translates to:
+  /// **'更改工作目录会为此成员开启新会话，群内讨论记录与上下文会保留。'**
+  String get roomMemberCwdResetNote;
+
+  /// No description provided for @roomMemberSave.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存配置'**
+  String get roomMemberSave;
+
+  /// No description provided for @roomMemberRemoveFromDraft.
+  ///
+  /// In zh, this message translates to:
+  /// **'从列表中移除'**
+  String get roomMemberRemoveFromDraft;
+
+  /// No description provided for @hiveNewRoomAddAnother.
+  ///
+  /// In zh, this message translates to:
+  /// **'再加一个 {name}'**
+  String hiveNewRoomAddAnother(String name);
+
+  /// No description provided for @hiveRoomSeatLimitReached.
+  ///
+  /// In zh, this message translates to:
+  /// **'每个群最多 {count} 位成员'**
+  String hiveRoomSeatLimitReached(int count);
 
   /// No description provided for @hostDetailsConnectionType.
   ///
@@ -33760,6 +34954,444 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'启动时进入'**
   String get modeStartup;
+
+  /// No description provided for @plugslotsSurfaceSettingsItems.
+  ///
+  /// In zh, this message translates to:
+  /// **'设置项'**
+  String get plugslotsSurfaceSettingsItems;
+
+  /// No description provided for @plugslotsSurfaceChatHeaderActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'对话顶栏按钮'**
+  String get plugslotsSurfaceChatHeaderActions;
+
+  /// No description provided for @plugslotsSurfaceEmptyStateStarters.
+  ///
+  /// In zh, this message translates to:
+  /// **'新对话推荐'**
+  String get plugslotsSurfaceEmptyStateStarters;
+
+  /// No description provided for @plugslotsSurfaceQuickPanelEntries.
+  ///
+  /// In zh, this message translates to:
+  /// **'快捷面板入口'**
+  String get plugslotsSurfaceQuickPanelEntries;
+
+  /// No description provided for @plugslotsSurfaceDrawerShortcuts.
+  ///
+  /// In zh, this message translates to:
+  /// **'抽屉快捷入口'**
+  String get plugslotsSurfaceDrawerShortcuts;
+
+  /// No description provided for @plugslotsSurfaceDrawerSessionBadge.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话列表徽标'**
+  String get plugslotsSurfaceDrawerSessionBadge;
+
+  /// No description provided for @plugslotsSurfaceOverviewCards.
+  ///
+  /// In zh, this message translates to:
+  /// **'对话总览卡片'**
+  String get plugslotsSurfaceOverviewCards;
+
+  /// No description provided for @plugslotsSurfaceFilesActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'文件操作'**
+  String get plugslotsSurfaceFilesActions;
+
+  /// No description provided for @plugslotsSurfaceDiffActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'代码差异操作'**
+  String get plugslotsSurfaceDiffActions;
+
+  /// No description provided for @plugslotsSurfaceArtifactsActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'产物操作'**
+  String get plugslotsSurfaceArtifactsActions;
+
+  /// No description provided for @plugslotsSurfaceTerminalToolbar.
+  ///
+  /// In zh, this message translates to:
+  /// **'终端工具栏'**
+  String get plugslotsSurfaceTerminalToolbar;
+
+  /// No description provided for @plugslotsSurfaceComposerCommands.
+  ///
+  /// In zh, this message translates to:
+  /// **'斜杠命令'**
+  String get plugslotsSurfaceComposerCommands;
+
+  /// No description provided for @plugslotsSurfaceComposerMentions.
+  ///
+  /// In zh, this message translates to:
+  /// **'@ 提及来源'**
+  String get plugslotsSurfaceComposerMentions;
+
+  /// No description provided for @plugslotsSurfaceMessageFences.
+  ///
+  /// In zh, this message translates to:
+  /// **'消息视图块'**
+  String get plugslotsSurfaceMessageFences;
+
+  /// No description provided for @plugslotsSurfaceComposerDocks.
+  ///
+  /// In zh, this message translates to:
+  /// **'输入框停靠条'**
+  String get plugslotsSurfaceComposerDocks;
+
+  /// No description provided for @plugslotsSurfaceThemes.
+  ///
+  /// In zh, this message translates to:
+  /// **'外观主题'**
+  String get plugslotsSurfaceThemes;
+
+  /// No description provided for @plugslotsSurfaceCanvases.
+  ///
+  /// In zh, this message translates to:
+  /// **'离线画布'**
+  String get plugslotsSurfaceCanvases;
+
+  /// No description provided for @plugslotsPluginSource.
+  ///
+  /// In zh, this message translates to:
+  /// **'来自「{plugin}」'**
+  String plugslotsPluginSource(String plugin);
+
+  /// No description provided for @plugslotsMoreSettings.
+  ///
+  /// In zh, this message translates to:
+  /// **'更多插件设置'**
+  String get plugslotsMoreSettings;
+
+  /// No description provided for @plugslotsHeaderMore.
+  ///
+  /// In zh, this message translates to:
+  /// **'更多插件操作'**
+  String get plugslotsHeaderMore;
+
+  /// No description provided for @plugslotsQuickPanelSection.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件快捷入口'**
+  String get plugslotsQuickPanelSection;
+
+  /// No description provided for @plugslotsDrawerShortcuts.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件快捷方式'**
+  String get plugslotsDrawerShortcuts;
+
+  /// No description provided for @plugslotsTerminalToolbar.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件命令'**
+  String get plugslotsTerminalToolbar;
+
+  /// No description provided for @plugslotsTerminalRunConfirmTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'在终端执行命令？'**
+  String get plugslotsTerminalRunConfirmTitle;
+
+  /// No description provided for @plugslotsTerminalRunConfirmBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'「{plugin}」想在 {cwd} 执行：\n{command}'**
+  String plugslotsTerminalRunConfirmBody(String plugin, String cwd, String command);
+
+  /// No description provided for @plugslotsTerminalRunAction.
+  ///
+  /// In zh, this message translates to:
+  /// **'执行'**
+  String get plugslotsTerminalRunAction;
+
+  /// No description provided for @plugslotsFilesActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件文件操作'**
+  String get plugslotsFilesActions;
+
+  /// No description provided for @plugslotsDiffActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件差异操作'**
+  String get plugslotsDiffActions;
+
+  /// No description provided for @plugslotsArtifactsActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件产物操作'**
+  String get plugslotsArtifactsActions;
+
+  /// No description provided for @plugslotsWantsDiff.
+  ///
+  /// In zh, this message translates to:
+  /// **'「{plugin}」要读取这段差异'**
+  String plugslotsWantsDiff(String plugin);
+
+  /// No description provided for @plugslotsFenceExpand.
+  ///
+  /// In zh, this message translates to:
+  /// **'展开「{plugin}」视图'**
+  String plugslotsFenceExpand(String plugin);
+
+  /// No description provided for @plugslotsFenceSource.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看源码'**
+  String get plugslotsFenceSource;
+
+  /// No description provided for @plugslotsFenceLoading.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在载入插件视图…'**
+  String get plugslotsFenceLoading;
+
+  /// No description provided for @plugslotsDockPin.
+  ///
+  /// In zh, this message translates to:
+  /// **'置顶停靠条'**
+  String get plugslotsDockPin;
+
+  /// No description provided for @plugslotsHeaderPin.
+  ///
+  /// In zh, this message translates to:
+  /// **'置顶顶栏按钮'**
+  String get plugslotsHeaderPin;
+
+  /// No description provided for @plugslotsDrawerPin.
+  ///
+  /// In zh, this message translates to:
+  /// **'置顶抽屉快捷入口'**
+  String get plugslotsDrawerPin;
+
+  /// No description provided for @plugslotsPinLimit.
+  ///
+  /// In zh, this message translates to:
+  /// **'该位置最多置顶 {max} 项'**
+  String plugslotsPinLimit(int max);
+
+  /// No description provided for @plugslotsExternalAgentHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'使用当前主机桥接提供的插件'**
+  String get plugslotsExternalAgentHint;
+
+  /// No description provided for @plugslotsAttachFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'没能附加来自「{plugin}」的文件'**
+  String plugslotsAttachFailed(String plugin);
+
+  /// No description provided for @plugslotsAttachLimit.
+  ///
+  /// In zh, this message translates to:
+  /// **'一次最多附加 {count} 个文件，单个不超过 8 MiB'**
+  String plugslotsAttachLimit(int count);
+
+  /// No description provided for @plugslotsPromptSubmit.
+  ///
+  /// In zh, this message translates to:
+  /// **'确定'**
+  String get plugslotsPromptSubmit;
+
+  /// No description provided for @plugslotsPromptCancel.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消'**
+  String get plugslotsPromptCancel;
+
+  /// No description provided for @plugslotsBeforeSendSwitch.
+  ///
+  /// In zh, this message translates to:
+  /// **'发送前检查消息'**
+  String get plugslotsBeforeSendSwitch;
+
+  /// No description provided for @plugslotsBeforeSendSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'允许在发送前审阅或提醒草稿，默认关闭'**
+  String get plugslotsBeforeSendSubtitle;
+
+  /// No description provided for @plugslotsBeforeSendBlocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'「{plugin}」拦截了发送：{warning}'**
+  String plugslotsBeforeSendBlocked(String plugin, String warning);
+
+  /// No description provided for @plugslotsBeforeSendSendAnyway.
+  ///
+  /// In zh, this message translates to:
+  /// **'忽略并直接发送'**
+  String get plugslotsBeforeSendSendAnyway;
+
+  /// No description provided for @plugslotsBeforeSendConfirmTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'「{plugin}」的发送前提醒'**
+  String plugslotsBeforeSendConfirmTitle(String plugin);
+
+  /// No description provided for @plugslotsBeforeSendUseModified.
+  ///
+  /// In zh, this message translates to:
+  /// **'采用修改并发送'**
+  String get plugslotsBeforeSendUseModified;
+
+  /// No description provided for @plugslotsBeforeSendSendOriginal.
+  ///
+  /// In zh, this message translates to:
+  /// **'发原文'**
+  String get plugslotsBeforeSendSendOriginal;
+
+  /// No description provided for @plugslotsBeforeSendModifiedToast.
+  ///
+  /// In zh, this message translates to:
+  /// **'「{plugin}」已修改草稿，请确认后再发'**
+  String plugslotsBeforeSendModifiedToast(String plugin);
+
+  /// No description provided for @plugslotsClearData.
+  ///
+  /// In zh, this message translates to:
+  /// **'清除插件数据'**
+  String get plugslotsClearData;
+
+  /// No description provided for @plugslotsClearDataDone.
+  ///
+  /// In zh, this message translates to:
+  /// **'已清除插件数据'**
+  String get plugslotsClearDataDone;
+
+  /// No description provided for @plugslotsThemesSection.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件主题'**
+  String get plugslotsThemesSection;
+
+  /// No description provided for @plugslotsThemesEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无插件提供的主题'**
+  String get plugslotsThemesEmpty;
+
+  /// No description provided for @plugslotsThemePreview.
+  ///
+  /// In zh, this message translates to:
+  /// **'预览'**
+  String get plugslotsThemePreview;
+
+  /// No description provided for @plugslotsThemeApply.
+  ///
+  /// In zh, this message translates to:
+  /// **'应用主题'**
+  String get plugslotsThemeApply;
+
+  /// No description provided for @plugslotsThemeSafeModeFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'安全模式下已暂时停用插件主题'**
+  String get plugslotsThemeSafeModeFallback;
+
+  /// No description provided for @plugslotsThemeUnavailableFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件主题不可用，已恢复默认外观'**
+  String get plugslotsThemeUnavailableFallback;
+
+  /// No description provided for @plugslotsCanvasLoading.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在载入插件画布…'**
+  String get plugslotsCanvasLoading;
+
+  /// No description provided for @plugslotsCanvasUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'此平台暂不支持插件画布'**
+  String get plugslotsCanvasUnavailable;
+
+  /// No description provided for @plugslotsCanvasFallbackAction.
+  ///
+  /// In zh, this message translates to:
+  /// **'改用原生面板'**
+  String get plugslotsCanvasFallbackAction;
+
+  /// No description provided for @plugslotsCanvasCrashed.
+  ///
+  /// In zh, this message translates to:
+  /// **'插件画布已停止响应'**
+  String get plugslotsCanvasCrashed;
+
+  /// No description provided for @plugslotsCanvasCircuitOpen.
+  ///
+  /// In zh, this message translates to:
+  /// **'「{plugin}」画布多次异常，已暂时停用'**
+  String plugslotsCanvasCircuitOpen(String plugin);
+
+  /// No description provided for @plugslotsCanvasOffline.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前无法加载插件画布资源'**
+  String get plugslotsCanvasOffline;
+
+  /// No description provided for @plugslotsCanvasOpenLinkTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开外部链接 {host}？'**
+  String plugslotsCanvasOpenLinkTitle(String host);
+
+  /// No description provided for @plugslotsCanvasRetry.
+  ///
+  /// In zh, this message translates to:
+  /// **'重新载入'**
+  String get plugslotsCanvasRetry;
+
+  /// No description provided for @marketFlagBeforeSend.
+  ///
+  /// In zh, this message translates to:
+  /// **'发送前检查消息'**
+  String get marketFlagBeforeSend;
+
+  /// No description provided for @marketFlagBeforeSendBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'声明了发送前拦截钩子，需你手动授权后才能读取或修改待发草稿'**
+  String get marketFlagBeforeSendBody;
+
+  /// No description provided for @marketFlagCanvas.
+  ///
+  /// In zh, this message translates to:
+  /// **'离线沙箱画布'**
+  String get marketFlagCanvas;
+
+  /// No description provided for @marketFlagCanvasBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'包含仅加载本地静态资源、无外网权限的自定义画布视图'**
+  String get marketFlagCanvasBody;
+
+  /// No description provided for @marketFeatureNativeCanvas.
+  ///
+  /// In zh, this message translates to:
+  /// **'离线画布'**
+  String get marketFeatureNativeCanvas;
+
+  /// No description provided for @marketFeatureNativeTheme.
+  ///
+  /// In zh, this message translates to:
+  /// **'外观主题'**
+  String get marketFeatureNativeTheme;
+
+  /// No description provided for @marketFeatureNativeHooks.
+  ///
+  /// In zh, this message translates to:
+  /// **'事件钩子'**
+  String get marketFeatureNativeHooks;
 
   /// No description provided for @nearbyThisChat.
   ///
@@ -42986,13 +44618,13 @@ abstract class L10n {
   /// No description provided for @remoteManaged.
   ///
   /// In zh, this message translates to:
-  /// **'托管启动'**
+  /// **'托管 DSH'**
   String get remoteManaged;
 
   /// No description provided for @remoteAttachOnly.
   ///
   /// In zh, this message translates to:
-  /// **'只连接'**
+  /// **'已有 DSH'**
   String get remoteAttachOnly;
 
   /// No description provided for @remoteAgentsOnly.
@@ -43012,12 +44644,6 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'仅转发到远端 127.0.0.1 指定端口，不启停或重启 DSH。'**
   String get remoteAttachOnlyHelp;
-
-  /// No description provided for @remoteAgentsOnlyHelp.
-  ///
-  /// In zh, this message translates to:
-  /// **'跳过 DSH，仅连接远端 Agent 主机（Antigravity、Codex、Claude、蜂群等），需要 Node 22+。'**
-  String get remoteAgentsOnlyHelp;
 
   /// No description provided for @remoteAgentsOnlyConnected.
   ///
@@ -44405,12 +46031,6 @@ abstract class L10n {
   /// **'远程 · {platform}'**
   String remoteRemotePlatform(String platform);
 
-  /// No description provided for @remoteRelaySwitchWarning.
-  ///
-  /// In zh, this message translates to:
-  /// **'DSH Remote 一次只连一台主机，切换会断开上一台'**
-  String get remoteRelaySwitchWarning;
-
   /// No description provided for @remoteConnectComputer.
   ///
   /// In zh, this message translates to:
@@ -44504,7 +46124,7 @@ abstract class L10n {
   /// No description provided for @remoteSshRequirements.
   ///
   /// In zh, this message translates to:
-  /// **'需要那台主机开着 SSH，并装好 DSH'**
+  /// **'只需远端开启 SSH；支持仅 Agent（免装 DSH）或完整 DSH'**
   String get remoteSshRequirements;
 
   /// No description provided for @remoteAddSshHost.
@@ -44615,12 +46235,6 @@ abstract class L10n {
   /// **'没能刷新主机列表'**
   String get remoteErrRefreshHosts;
 
-  /// No description provided for @remoteSwitchWarning.
-  ///
-  /// In zh, this message translates to:
-  /// **'一次只连一台主机，切换会断开上一台'**
-  String get remoteSwitchWarning;
-
   /// No description provided for @remoteHostOfflineHint.
   ///
   /// In zh, this message translates to:
@@ -44678,7 +46292,7 @@ abstract class L10n {
   /// No description provided for @remoteRelaySignInHelp.
   ///
   /// In zh, this message translates to:
-  /// **'无需配置网络，连接端到端加密'**
+  /// **'用 DSH Remote 账号跨网同步多台电脑（可选）'**
   String get remoteRelaySignInHelp;
 
   /// No description provided for @remoteBrowserSignIn.
@@ -44702,7 +46316,7 @@ abstract class L10n {
   /// No description provided for @remoteSelfHostedEmailSignIn.
   ///
   /// In zh, this message translates to:
-  /// **'自建服务器 · 邮箱登录'**
+  /// **'自建服务端 · 邮箱登录'**
   String get remoteSelfHostedEmailSignIn;
 
   /// No description provided for @remoteBrowserSignInPending.
@@ -46295,23 +47909,77 @@ abstract class L10n {
   /// **'连不上这台电脑'**
   String get execHostErrUnavailable;
 
+  /// No description provided for @remoteSshConnectionMode.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接方式'**
+  String get remoteSshConnectionMode;
+
+  /// No description provided for @remoteSshModeAgentHostHelp.
+  ///
+  /// In zh, this message translates to:
+  /// **'免装 DSH，只需远端有 Node 22+，自动托管 Agent 并可加入蜂巢'**
+  String get remoteSshModeAgentHostHelp;
+
+  /// No description provided for @remoteSshAgentHostFooter.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅需远端已安装 Node 22+，首次连接时自动部署轻量 Agent 主机。'**
+  String get remoteSshAgentHostFooter;
+
+  /// No description provided for @remoteSshJoinHive.
+  ///
+  /// In zh, this message translates to:
+  /// **'自动加入蜂巢'**
+  String get remoteSshJoinHive;
+
+  /// No description provided for @remoteSshJoinHiveHelp.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开后无需切换主机，蜂巢里也能直接调度它的 Agent'**
+  String get remoteSshJoinHiveHelp;
+
+  /// No description provided for @remoteRemoveHost.
+  ///
+  /// In zh, this message translates to:
+  /// **'移除主机'**
+  String get remoteRemoveHost;
+
+  /// No description provided for @remoteRemoveHostTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'移除「{name}」？'**
+  String remoteRemoveHostTitle(String name);
+
+  /// No description provided for @remoteRemoveHostBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'将解除当前设备与该主机的连接授权，不影响账号下的其他设备。需要重连时可重新配对或登录。'**
+  String get remoteRemoveHostBody;
+
+  /// No description provided for @remoteHostRemoved.
+  ///
+  /// In zh, this message translates to:
+  /// **'已移除「{name}」'**
+  String remoteHostRemoved(String name);
+
+  /// No description provided for @remoteErrRemoveHostUnsupported.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前服务器暂不支持直接移除设备，请前往网页控制台管理'**
+  String get remoteErrRemoveHostUnsupported;
+
+  /// No description provided for @remoteOpenConsoleShort.
+  ///
+  /// In zh, this message translates to:
+  /// **'网页控制台'**
+  String get remoteOpenConsoleShort;
+
   /// No description provided for @remotePairEntry.
   ///
   /// In zh, this message translates to:
   /// **'扫码配对电脑'**
   String get remotePairEntry;
-
-  /// No description provided for @remotePairEntryHint.
-  ///
-  /// In zh, this message translates to:
-  /// **'扫电脑上 Remote 插件的二维码，免注册 Remote 账号（需先登录 DeepSeek）'**
-  String get remotePairEntryHint;
-
-  /// No description provided for @remotePairAddComputer.
-  ///
-  /// In zh, this message translates to:
-  /// **'扫码添加电脑'**
-  String get remotePairAddComputer;
 
   /// No description provided for @remotePairTitle.
   ///
@@ -50158,6 +51826,684 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'未命名会话'**
   String get autoResumeUntitled;
+
+  /// No description provided for @skydiveTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'Skydive'**
+  String get skydiveTitle;
+
+  /// No description provided for @skydiveSignIn.
+  ///
+  /// In zh, this message translates to:
+  /// **'登录 ChatGPT'**
+  String get skydiveSignIn;
+
+  /// No description provided for @skydiveLoginHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'需要支持 Skydive 的订阅，登录凭据加密保存在本机'**
+  String get skydiveLoginHint;
+
+  /// No description provided for @skydiveLoginWaiting.
+  ///
+  /// In zh, this message translates to:
+  /// **'等待浏览器授权'**
+  String get skydiveLoginWaiting;
+
+  /// No description provided for @skydiveLoginOk.
+  ///
+  /// In zh, this message translates to:
+  /// **'ChatGPT 登录成功'**
+  String get skydiveLoginOk;
+
+  /// No description provided for @skydiveLoginFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'登录失败'**
+  String get skydiveLoginFailed;
+
+  /// No description provided for @skydiveLoggedOut.
+  ///
+  /// In zh, this message translates to:
+  /// **'已退出 ChatGPT 账号'**
+  String get skydiveLoggedOut;
+
+  /// No description provided for @skydiveAccount.
+  ///
+  /// In zh, this message translates to:
+  /// **'ChatGPT 账号'**
+  String get skydiveAccount;
+
+  /// No description provided for @skydiveAccountId.
+  ///
+  /// In zh, this message translates to:
+  /// **'账号 {id}'**
+  String skydiveAccountId(String id);
+
+  /// No description provided for @skydiveExpires.
+  ///
+  /// In zh, this message translates to:
+  /// **'授权到 {date}'**
+  String skydiveExpires(String date);
+
+  /// No description provided for @skydiveExpiring.
+  ///
+  /// In zh, this message translates to:
+  /// **'即将过期'**
+  String get skydiveExpiring;
+
+  /// No description provided for @skydiveFree.
+  ///
+  /// In zh, this message translates to:
+  /// **'免费套餐可能用不了 Skydive'**
+  String get skydiveFree;
+
+  /// No description provided for @skydiveLoginAgain.
+  ///
+  /// In zh, this message translates to:
+  /// **'用浏览器重新登录'**
+  String get skydiveLoginAgain;
+
+  /// No description provided for @skydivePasteCallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'粘贴回调链接'**
+  String get skydivePasteCallback;
+
+  /// No description provided for @skydivePasteCallbackHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'浏览器没有自动跳回时用'**
+  String get skydivePasteCallbackHint;
+
+  /// No description provided for @skydiveCopyAuth.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制授权链接'**
+  String get skydiveCopyAuth;
+
+  /// No description provided for @skydiveCopyAuthHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'换一个浏览器登录'**
+  String get skydiveCopyAuthHint;
+
+  /// No description provided for @skydiveCopySuccess.
+  ///
+  /// In zh, this message translates to:
+  /// **'已复制授权链接'**
+  String get skydiveCopySuccess;
+
+  /// No description provided for @skydivePasteHelp.
+  ///
+  /// In zh, this message translates to:
+  /// **'登录后，复制浏览器地址栏里 localhost:1455 开头的链接'**
+  String get skydivePasteHelp;
+
+  /// No description provided for @skydivePaste.
+  ///
+  /// In zh, this message translates to:
+  /// **'粘贴'**
+  String get skydivePaste;
+
+  /// No description provided for @skydivePasteEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'请先粘贴回调链接'**
+  String get skydivePasteEmpty;
+
+  /// No description provided for @skydiveLoginFinish.
+  ///
+  /// In zh, this message translates to:
+  /// **'完成登录'**
+  String get skydiveLoginFinish;
+
+  /// No description provided for @skydivePickScreen.
+  ///
+  /// In zh, this message translates to:
+  /// **'操控方式'**
+  String get skydivePickScreen;
+
+  /// No description provided for @skydiveBackground.
+  ///
+  /// In zh, this message translates to:
+  /// **'后台屏'**
+  String get skydiveBackground;
+
+  /// No description provided for @skydivePrivileged.
+  ///
+  /// In zh, this message translates to:
+  /// **'主屏'**
+  String get skydivePrivileged;
+
+  /// No description provided for @skydiveAccessibility.
+  ///
+  /// In zh, this message translates to:
+  /// **'主屏 · 无障碍'**
+  String get skydiveAccessibility;
+
+  /// No description provided for @skydiveBackgroundHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'在另一块屏幕上操作，你照常用手机'**
+  String get skydiveBackgroundHint;
+
+  /// No description provided for @skydiveMainHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'操作你眼前的屏幕'**
+  String get skydiveMainHint;
+
+  /// No description provided for @skydiveAccessHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'也是眼前的屏幕，不用 Shizuku'**
+  String get skydiveAccessHint;
+
+  /// No description provided for @skydiveNeedsChannel.
+  ///
+  /// In zh, this message translates to:
+  /// **'先连接 Shizuku、无线 ADB 或 Root'**
+  String get skydiveNeedsChannel;
+
+  /// No description provided for @skydiveNeedsAccess.
+  ///
+  /// In zh, this message translates to:
+  /// **'先开启无障碍服务'**
+  String get skydiveNeedsAccess;
+
+  /// No description provided for @skydiveConnect.
+  ///
+  /// In zh, this message translates to:
+  /// **'去连接'**
+  String get skydiveConnect;
+
+  /// No description provided for @skydiveEnable.
+  ///
+  /// In zh, this message translates to:
+  /// **'去开启'**
+  String get skydiveEnable;
+
+  /// No description provided for @skydiveOpenSettings.
+  ///
+  /// In zh, this message translates to:
+  /// **'去设置'**
+  String get skydiveOpenSettings;
+
+  /// No description provided for @skydiveTaskHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'想让 Skydive 帮你做什么？'**
+  String get skydiveTaskHint;
+
+  /// No description provided for @skydiveVoiceHintText.
+  ///
+  /// In zh, this message translates to:
+  /// **'写下任务，或留空后直接说话'**
+  String get skydiveVoiceHintText;
+
+  /// No description provided for @skydivePromptBattery.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开设置查看电池'**
+  String get skydivePromptBattery;
+
+  /// No description provided for @skydiveBrowser.
+  ///
+  /// In zh, this message translates to:
+  /// **'浏览器'**
+  String get skydiveBrowser;
+
+  /// No description provided for @skydivePromptBrowser.
+  ///
+  /// In zh, this message translates to:
+  /// **'返回桌面并打开浏览器'**
+  String get skydivePromptBrowser;
+
+  /// No description provided for @skydiveVersion.
+  ///
+  /// In zh, this message translates to:
+  /// **'系统版本'**
+  String get skydiveVersion;
+
+  /// No description provided for @skydivePromptVersion.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开设置查看系统版本'**
+  String get skydivePromptVersion;
+
+  /// No description provided for @skydiveVoice.
+  ///
+  /// In zh, this message translates to:
+  /// **'实时语音'**
+  String get skydiveVoice;
+
+  /// No description provided for @skydiveMicBlocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'麦克风权限被拒绝了'**
+  String get skydiveMicBlocked;
+
+  /// No description provided for @skydiveMicDenied.
+  ///
+  /// In zh, this message translates to:
+  /// **'未授予麦克风权限'**
+  String get skydiveMicDenied;
+
+  /// No description provided for @skydiveStart.
+  ///
+  /// In zh, this message translates to:
+  /// **'开始'**
+  String get skydiveStart;
+
+  /// No description provided for @skydiveSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'开始后，所选屏幕将共享给 ChatGPT'**
+  String get skydiveSubtitle;
+
+  /// No description provided for @skydiveVoiceSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'开始后，屏幕和麦克风声音将共享给 ChatGPT'**
+  String get skydiveVoiceSubtitle;
+
+  /// No description provided for @skydiveSharing.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在与 ChatGPT 共享所选屏幕'**
+  String get skydiveSharing;
+
+  /// No description provided for @skydiveVoiceSharing.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在与 ChatGPT 共享屏幕和麦克风声音'**
+  String get skydiveVoiceSharing;
+
+  /// No description provided for @skydiveConnecting.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接中'**
+  String get skydiveConnecting;
+
+  /// No description provided for @skydiveReconnecting.
+  ///
+  /// In zh, this message translates to:
+  /// **'重连中'**
+  String get skydiveReconnecting;
+
+  /// No description provided for @skydiveApproval.
+  ///
+  /// In zh, this message translates to:
+  /// **'等你确认'**
+  String get skydiveApproval;
+
+  /// No description provided for @skydivePaused.
+  ///
+  /// In zh, this message translates to:
+  /// **'安全暂停'**
+  String get skydivePaused;
+
+  /// No description provided for @skydiveMic.
+  ///
+  /// In zh, this message translates to:
+  /// **'麦克风'**
+  String get skydiveMic;
+
+  /// No description provided for @skydiveSpeaker.
+  ///
+  /// In zh, this message translates to:
+  /// **'外放'**
+  String get skydiveSpeaker;
+
+  /// No description provided for @skydiveListening.
+  ///
+  /// In zh, this message translates to:
+  /// **'直接说出你想做的事'**
+  String get skydiveListening;
+
+  /// No description provided for @skydiveInterrupt.
+  ///
+  /// In zh, this message translates to:
+  /// **'打断播报'**
+  String get skydiveInterrupt;
+
+  /// No description provided for @skydiveClearDrawings.
+  ///
+  /// In zh, this message translates to:
+  /// **'清除标注 {count}'**
+  String skydiveClearDrawings(int count);
+
+  /// No description provided for @skydiveFollowUp.
+  ///
+  /// In zh, this message translates to:
+  /// **'追加指令…'**
+  String get skydiveFollowUp;
+
+  /// No description provided for @skydiveResume.
+  ///
+  /// In zh, this message translates to:
+  /// **'输入指令以恢复操作…'**
+  String get skydiveResume;
+
+  /// No description provided for @skydiveDraft.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接后即可发送…'**
+  String get skydiveDraft;
+
+  /// No description provided for @skydiveBlocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'已拦截'**
+  String get skydiveBlocked;
+
+  /// No description provided for @skydiveHandoff.
+  ///
+  /// In zh, this message translates to:
+  /// **'移到主屏接管'**
+  String get skydiveHandoff;
+
+  /// No description provided for @skydiveDeny.
+  ///
+  /// In zh, this message translates to:
+  /// **'拒绝'**
+  String get skydiveDeny;
+
+  /// No description provided for @skydiveApprove.
+  ///
+  /// In zh, this message translates to:
+  /// **'允许'**
+  String get skydiveApprove;
+
+  /// No description provided for @skydiveLastStop.
+  ///
+  /// In zh, this message translates to:
+  /// **'已停止 · {reason}'**
+  String skydiveLastStop(String reason);
+
+  /// No description provided for @skydiveSendFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'未能发送，已保留输入内容'**
+  String get skydiveSendFailed;
+
+  /// No description provided for @skydiveStopFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'未能停止会话，请重试'**
+  String get skydiveStopFailed;
+
+  /// No description provided for @skydiveHandoffFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'未能移到主屏，请重试'**
+  String get skydiveHandoffFailed;
+
+  /// No description provided for @skydiveTranscript.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话记录'**
+  String get skydiveTranscript;
+
+  /// No description provided for @skydiveHistory.
+  ///
+  /// In zh, this message translates to:
+  /// **'记录 · {count}'**
+  String skydiveHistory(int count);
+
+  /// No description provided for @skydiveLatest.
+  ///
+  /// In zh, this message translates to:
+  /// **'回到最新'**
+  String get skydiveLatest;
+
+  /// No description provided for @skydiveSpeed.
+  ///
+  /// In zh, this message translates to:
+  /// **'速度'**
+  String get skydiveSpeed;
+
+  /// No description provided for @skydiveStandard.
+  ///
+  /// In zh, this message translates to:
+  /// **'标准'**
+  String get skydiveStandard;
+
+  /// No description provided for @skydiveFast.
+  ///
+  /// In zh, this message translates to:
+  /// **'极速'**
+  String get skydiveFast;
+
+  /// No description provided for @skydiveCost.
+  ///
+  /// In zh, this message translates to:
+  /// **'极速会多用额度'**
+  String get skydiveCost;
+
+  /// No description provided for @skydiveReasoning.
+  ///
+  /// In zh, this message translates to:
+  /// **'推理'**
+  String get skydiveReasoning;
+
+  /// No description provided for @skydiveLow.
+  ///
+  /// In zh, this message translates to:
+  /// **'低'**
+  String get skydiveLow;
+
+  /// No description provided for @skydiveMedium.
+  ///
+  /// In zh, this message translates to:
+  /// **'中'**
+  String get skydiveMedium;
+
+  /// No description provided for @skydiveHigh.
+  ///
+  /// In zh, this message translates to:
+  /// **'高'**
+  String get skydiveHigh;
+
+  /// No description provided for @skydiveDraw.
+  ///
+  /// In zh, this message translates to:
+  /// **'标注'**
+  String get skydiveDraw;
+
+  /// No description provided for @skydiveOverlay.
+  ///
+  /// In zh, this message translates to:
+  /// **'胶囊'**
+  String get skydiveOverlay;
+
+  /// No description provided for @skydivePointer.
+  ///
+  /// In zh, this message translates to:
+  /// **'指针'**
+  String get skydivePointer;
+
+  /// No description provided for @skydivePointerFast.
+  ///
+  /// In zh, this message translates to:
+  /// **'速度优先'**
+  String get skydivePointerFast;
+
+  /// No description provided for @skydivePointerSmooth.
+  ///
+  /// In zh, this message translates to:
+  /// **'丝滑优先'**
+  String get skydivePointerSmooth;
+
+  /// No description provided for @skydiveGlow.
+  ///
+  /// In zh, this message translates to:
+  /// **'边缘光'**
+  String get skydiveGlow;
+
+  /// No description provided for @skydiveSketchCaption.
+  ///
+  /// In zh, this message translates to:
+  /// **'省电模式已打开'**
+  String get skydiveSketchCaption;
+
+  /// No description provided for @skydiveOverlayMissing.
+  ///
+  /// In zh, this message translates to:
+  /// **'未开启无障碍或悬浮窗，只在本应用内显示'**
+  String get skydiveOverlayMissing;
+
+  /// No description provided for @skydiveLocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话进行中，停止后可以改'**
+  String get skydiveLocked;
+
+  /// No description provided for @skydivePlayback.
+  ///
+  /// In zh, this message translates to:
+  /// **'播放语音回复'**
+  String get skydivePlayback;
+
+  /// No description provided for @skydiveExperiment.
+  ///
+  /// In zh, this message translates to:
+  /// **'手机任务优先用 Skydive'**
+  String get skydiveExperiment;
+
+  /// No description provided for @skydiveOptions.
+  ///
+  /// In zh, this message translates to:
+  /// **'高级选项'**
+  String get skydiveOptions;
+
+  /// No description provided for @skydiveSettings.
+  ///
+  /// In zh, this message translates to:
+  /// **'允许操作系统设置'**
+  String get skydiveSettings;
+
+  /// No description provided for @skydiveSettingsHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'只放行系统设置，金融和安全页面仍受保护'**
+  String get skydiveSettingsHint;
+
+  /// No description provided for @skydiveContext.
+  ///
+  /// In zh, this message translates to:
+  /// **'智能界面辅助'**
+  String get skydiveContext;
+
+  /// No description provided for @skydiveContextHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'用屏幕上的控件信息定位和核对操作，只随你的文字指令附上'**
+  String get skydiveContextHint;
+
+  /// No description provided for @skydiveInitialApp.
+  ///
+  /// In zh, this message translates to:
+  /// **'后台屏先打开的应用'**
+  String get skydiveInitialApp;
+
+  /// No description provided for @skydiveInitialAppHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'例如 com.android.settings'**
+  String get skydiveInitialAppHint;
+
+  /// No description provided for @skydiveTest.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接自检'**
+  String get skydiveTest;
+
+  /// No description provided for @skydiveTesting.
+  ///
+  /// In zh, this message translates to:
+  /// **'检测中'**
+  String get skydiveTesting;
+
+  /// No description provided for @skydiveCheck.
+  ///
+  /// In zh, this message translates to:
+  /// **'自检'**
+  String get skydiveCheck;
+
+  /// No description provided for @skydivePassed.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接正常'**
+  String get skydivePassed;
+
+  /// No description provided for @skydiveFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'自检失败'**
+  String get skydiveFailed;
+
+  /// No description provided for @skydiveHandshake.
+  ///
+  /// In zh, this message translates to:
+  /// **'握手 {time} ms'**
+  String skydiveHandshake(int time);
+
+  /// No description provided for @skydiveReady.
+  ///
+  /// In zh, this message translates to:
+  /// **'就绪 {time} ms'**
+  String skydiveReady(int time);
+
+  /// No description provided for @skydiveUnknownError.
+  ///
+  /// In zh, this message translates to:
+  /// **'未知错误'**
+  String get skydiveUnknownError;
+
+  /// No description provided for @skydiveHintPlan.
+  ///
+  /// In zh, this message translates to:
+  /// **'请检查套餐和地区是否支持 Skydive。'**
+  String get skydiveHintPlan;
+
+  /// No description provided for @skydiveHintAuth.
+  ///
+  /// In zh, this message translates to:
+  /// **'登录已失效，请通过浏览器重新登录。'**
+  String get skydiveHintAuth;
+
+  /// No description provided for @skydiveHintRtc.
+  ///
+  /// In zh, this message translates to:
+  /// **'实时通道连接失败，如使用代理，请检查 UDP 转发。'**
+  String get skydiveHintRtc;
+
+  /// No description provided for @skydiveFrames.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 帧'**
+  String skydiveFrames(int count);
+
+  /// No description provided for @skydiveForeground.
+  ///
+  /// In zh, this message translates to:
+  /// **'前台应用 · {name}'**
+  String skydiveForeground(String name);
+
+  /// No description provided for @skydiveActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'最近操作'**
+  String get skydiveActions;
+
+  /// No description provided for @skydiveClearActions.
+  ///
+  /// In zh, this message translates to:
+  /// **'清空'**
+  String get skydiveClearActions;
 
   /// No description provided for @slimTitle.
   ///

@@ -11,6 +11,7 @@ import 'connection.dart';
 import 'ecosystem_api.dart' show ecosystemApiPrefix;
 import 'errors.dart';
 import 'json.dart';
+import 'references_api.dart' show FileReferenceCandidate;
 import 'session_api.dart';
 
 class PortableProfileExportResult {
@@ -467,6 +468,23 @@ extension AgentBoxOpsApi on DshClient {
     final conn = await _opsConnection();
     final res = await conn.get('$ecosystemApiPrefix/runtime/processes', timeout: const Duration(seconds: 15));
     return ContainerProcessSnapshot.fromJson(_decodeOps('/runtime/processes', res));
+  }
+
+  /// Lists workspace files/folders for external-agent `@file` mentions without requiring `dsh web`.
+  Future<List<FileReferenceCandidate>> agentWorkspaceFiles(String cwd, String query) async {
+    if (cwd.trim().isEmpty) return const [];
+    try {
+      final conn = await _opsConnection();
+      final uri = Uri(
+        path: '$ecosystemApiPrefix/workspace-files',
+        queryParameters: {'cwd': cwd, 'q': query},
+      );
+      final res = await conn.get(uri.toString(), timeout: const Duration(seconds: 8));
+      final body = _decodeOps('/workspace-files', res);
+      return [for (final item in asListOrEmpty(body['files'])) ?FileReferenceCandidate.fromJson(item)];
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<SleepIdleResult> sleepIdleAgents() async {

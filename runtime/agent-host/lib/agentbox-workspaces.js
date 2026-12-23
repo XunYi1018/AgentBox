@@ -399,11 +399,100 @@ export function createAgentBoxWorkspaceRoutes({ dataRoot, send, readJson }) {
     });
   }
 
-  async function handle(req, res, pathname) {
+  const IGNORED_SEARCH_DIRS = new Set([
+    '.git',
+    'node_modules',
+    '.dart_tool',
+    'build',
+    'dist',
+    '.next',
+    '.gradle',
+    '__pycache__',
+    '.venv',
+    '.idea',
+  ]);
+
+  async function handleWorkspaceFiles(url) {
+    const rawCwd = url?.searchParams?.get('cwd')?.trim() || '';
+    const rawQuery = url?.searchParams?.get('q') ?? '';
+    if (!rawCwd || !isAbsolute(rawCwd) || !await isDirectoryPath(rawCwd)) {
+      return { files: [] };
+    }
+    const root = normalizePosixPath(rawCwd);
+    const query = rawQuery.trim().replace(/^\/+/, '').toLowerCase();
+    const slashIdx = query.lastIndexOf('/');
+    const dirPrefix = slashIdx >= 0 ? query.slice(0, slashIdx) : '';
+    const leafQuery = slashIdx >= 0 ? query.slice(slashIdx + 1) : query;
+
+    // Drill-down listing when the query contains a slash (`src/` or `src/ut`).
+    if (slashIdx >= 0) {
+      const targetDir = normalizePosixPath(dirPrefix ? `${root}/${dirPrefix}` : root);
+      if (targetDir !== root && !targetDir.startsWith(`${root}/`)) return { files: [] };
+      const dirents = await readdir(targetDir, { withFileTypes: true }).catch(() => []);
+      const results = [];
+      for (const ent of dirents) {
+        if (ent.name === '.git' || ent.name === 'node_modules') continue;
+        if (leafQuery && !ent.name.toLowerCase().includes(leafQuery)) continue;
+        const rel = dirPrefix ? `${dirPrefix}/${ent.name}` : ent.name;
+        results.push({ path: rel, kind: ent.isDirectory() ? 'directory' : 'file' });
+        if (results.length >= 40) break;
+      }
+      results.sort((a, b) => (a.kind === b.kind ? a.path.localeCompare(b.path) : a.kind === 'directory' ? -1 : 1));
+      return { files: results };
+    }
+
+    // Bounded BFS walk up to depth 4 and 1500 visited entries for fast fuzzy/substring matching.
+    const matches = [];
+    const queue = [{ abs: root, rel: '', depth: 0 }];
+    let visited = 0;
+    const MAX_VISITED = 1500;
+    const MAX_DEPTH = 4;
+    const MAX_RESULTS = 30;
+    while (queue.length > 0 && visited < MAX_VISITED) {
+      const { abs, rel, depth } = queue.shift();
+      const dirents = await readdir(abs, { withFileTypes: true }).catch(() => []);
+      for (const ent of dirents) {
+        if (visited >= MAX_VISITED) break;
+        visited += 1;
+        const name = ent.name;
+        if (IGNORED_SEARCH_DIRS.has(name)) continue;
+        if (!query && name.startsWith('.')) continue;
+        const isDir = ent.isDirectory();
+        const childRel = rel ? `${rel}/${name}` : name;
+        const lowerRel = childRel.toLowerCase();
+        const lowerName = name.toLowerCase();
+        if (!query) {
+          if (depth === 0) matches.push({ path: childRel, kind: isDir ? 'directory' : 'file', score: isDir ? 2 : 1 });
+        } else if (lowerName === query) {
+          matches.push({ path: childRel, kind: isDir ? 'directory' : 'file', score: 100 });
+        } else if (lowerName.startsWith(query)) {
+          matches.push({ path: childRel, kind: isDir ? 'directory' : 'file', score: 80 });
+        } else if (lowerName.includes(query)) {
+          matches.push({ path: childRel, kind: isDir ? 'directory' : 'file', score: 60 });
+        } else if (lowerRel.includes(query)) {
+          matches.push({ path: childRel, kind: isDir ? 'directory' : 'file', score: 40 });
+        }
+        if (isDir && depth < MAX_DEPTH && (query || depth === 0)) {
+          queue.push({ abs: abs === '/' ? `/${name}` : `${abs}/${name}`, rel: childRel, depth: depth + 1 });
+        }
+      }
+    }
+    matches.sort((a, b) => (b.score - a.score) || a.path.localeCompare(b.path));
+    return {
+      files: matches.slice(0, MAX_RESULTS).map(({ path, kind }) => ({ path, kind })),
+    };
+  }
+
+  async function handle(req, res, pathname, url) {
     // 运维/调试直读端点
     if (pathname === '/dsh-go/v1/ecosystem/workspaces' && req.method === 'GET') {
       const out = await handleWorkspaceList();
       send(res, 200, out.value);
+      return true;
+    }
+    if (pathname === '/dsh-go/v1/ecosystem/workspace-files' && req.method === 'GET') {
+      const out = await handleWorkspaceFiles(url);
+      send(res, 200, out);
       return true;
     }
 

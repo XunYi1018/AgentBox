@@ -27459,6 +27459,18 @@ function createAcpCatalog(backendId, getContext) {
         live2 = true;
         if (supportsAcpList(init)) borrowed = { connection, init };
       }
+      if (borrowed === void 0 && host.acpPool) {
+        const warm = host.acpPool.borrow({ backendId, command: launch.command, args: launch.args, env });
+        if (warm !== void 0) {
+          live2 = true;
+          if (supportsAcpList(warm.init)) {
+            discovery.connections ??= /* @__PURE__ */ new Map();
+            discovery.connections.set(warm.connection, { init: warm.init, host, env: warm.entry.env });
+            warm.entry.discoveries.add(discovery);
+            borrowed = { connection: warm.connection, init: warm.init };
+          }
+        }
+      }
       if (borrowed === void 0 && (live2 || discovery.init !== void 0 && !supportsAcpList(discovery.init))) return Promise.resolve([]);
       return withAcpAgent({ ...launch, env }, host, async (connection, init, signal) => {
         discovery.init = init;
@@ -28985,6 +28997,23 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
   };
   const stderr = (line) => host.stderr ? host.stderr(line) : host.debug(`${backendId}: ${line}`);
   let connection;
+  let pooledHandle;
+  let pooledKey;
+  const handleExit = (agent, info) => {
+    discovery.connections?.delete(agent);
+    if (connection !== agent) return;
+    clearCancel();
+    inflightPrompts.clear();
+    latestPromptToken = null;
+    carriedUsage = void 0;
+    authentication?.dispose();
+    if (status === "disposed") return;
+    status = "disposed";
+    preparing?.abort();
+    preparing = void 0;
+    const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? "unknown"})`;
+    emit([...settleAll(), ...translator.promptFailed(message), { type: "notice", level: "error", text: message }, { type: "session.status", status: "disposed" }]);
+  };
   const startConnection = (next) => {
     const agent = new AcpConnection(next, {
       notification: (method, params) => {
@@ -28993,24 +29022,11 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
       request: (method, params) => connection === agent ? request(method, params) : method === "session/request_permission" ? Promise.resolve({ outcome: { outcome: "cancelled" } }) : Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`)),
       stderr: (line) => stderr(agy ? agyAuthStderr(next, line) : line),
       exit(info) {
-        discovery.connections?.delete(agent);
-        if (connection !== agent) return;
-        clearCancel();
-        inflightPrompts.clear();
-        latestPromptToken = null;
-        carriedUsage = void 0;
-        authentication?.dispose();
-        if (status === "disposed") return;
-        status = "disposed";
-        preparing?.abort();
-        preparing = void 0;
-        const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? "unknown"})`;
-        emit([...settleAll(), ...translator.promptFailed(message), { type: "notice", level: "error", text: message }, { type: "session.status", status: "disposed" }]);
+        handleExit(agent, info);
       }
     });
     return agent;
   };
-  connection = startConnection(initialLaunch);
   const disposed = () => status === "disposed";
   function settleAll() {
     const pending = [...permissions];
@@ -29035,24 +29051,21 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
     args: [...server.args],
     env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value }))
   }));
-  try {
-    init = await initialize(connection);
-    discovery.init = init;
-    if (agy && savedMethod === "gemini-api-key") {
-      requireAgyAuthMethod(init, savedMethod);
-      await withTimeout(connection.request("authenticate", { methodId: savedMethod }), SETUP_TIMEOUT_MS, "authenticate");
-    }
+  const setupSession = async (agent, agentInit, handle) => {
     if (target.kind === "create") {
-      await withTimeout(connection.request("session/new", { cwd: target.cwd, mcpServers }, (state) => {
+      const runNew = () => withTimeout(agent.request("session/new", { cwd: target.cwd, mcpServers }, (state) => {
         sessionId = typeof state.sessionId === "string" ? state.sessionId : "";
+        handle?.bindSessionId(sessionId);
         translator = new AcpTranslator(sessionId, paths, agentKey);
         emit(config.seed(state));
       }), SETUP_TIMEOUT_MS, "session/new");
+      await (handle ? handle.runCreate(runNew) : runNew());
     } else {
       const params = { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers };
+      handle?.bindSessionId(target.sessionId);
       const loaded = (state) => emit([...translator.replayEnd(), ...config.seed(state)]);
-      if (supportsAcpResume(init)) {
-        if (init.agentCapabilities?.loadSession === true) {
+      if (supportsAcpResume(agentInit)) {
+        if (agentInit.agentCapabilities?.loadSession === true) {
           const replay = new AcpConnection(initialLaunch, { notification, request, stderr: (line) => stderr(agy ? agyAuthStderr(initialLaunch, line) : line), exit() {
           } });
           try {
@@ -29063,20 +29076,90 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
             await replay.close();
           }
         }
-        await withTimeout(connection.request("session/resume", params, (state) => emit(config.seed(state))), SETUP_TIMEOUT_MS, "session/resume");
+        await withTimeout(agent.request("session/resume", params, (state) => emit(config.seed(state))), SETUP_TIMEOUT_MS, "session/resume");
       } else {
-        if (init.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`);
-        await withTimeout(connection.request("session/load", params, loaded), SETUP_TIMEOUT_MS, "session/load");
+        if (agentInit.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`);
+        await withTimeout(agent.request("session/load", params, loaded), SETUP_TIMEOUT_MS, "session/load");
       }
     }
+  };
+  const openDedicated = async () => {
+    pooledHandle = void 0;
+    pooledKey = void 0;
+    connection = startConnection(initialLaunch);
+    init = await initialize(connection);
+    discovery.init = init;
+    if (agy && savedMethod === "gemini-api-key") {
+      requireAgyAuthMethod(init, savedMethod);
+      await withTimeout(connection.request("authenticate", { methodId: savedMethod }), SETUP_TIMEOUT_MS, "authenticate");
+    }
+    await setupSession(connection, init, void 0);
+  };
+  try {
+    let activeHandle;
+    const acquired = host.acpPool ? await host.acpPool.acquire({
+      backendId,
+      launch: initialLaunch,
+      authMethod: savedMethod ?? "",
+      sessionId: target.kind === "resume" ? target.sessionId : "",
+      spawn: (next, h) => new AcpConnection(next, h),
+      initialize,
+      authenticate: agy && savedMethod === "gemini-api-key" ? async (agent, agentInit) => {
+        requireAgyAuthMethod(agentInit, savedMethod);
+        await withTimeout(agent.request("authenticate", { methodId: savedMethod }), SETUP_TIMEOUT_MS, "authenticate");
+      } : void 0,
+      handlers: {
+        notification: (method, params) => {
+          if (activeHandle === void 0 || connection === activeHandle) notification(method, params);
+        },
+        request: (method, params) => activeHandle === void 0 || connection === activeHandle ? request(method, params) : method === "session/request_permission" ? Promise.resolve({ outcome: { outcome: "cancelled" } }) : Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`)),
+        stderr: (line) => stderr(agy ? agyAuthStderr(initialLaunch, line) : line),
+        exit: (info) => {
+          if (activeHandle !== void 0) handleExit(activeHandle, info);
+        }
+      },
+      discovery,
+      host,
+      unsupportedRequest: (method) => new AcpRpcError(-32601, `${method} is not supported by this client`)
+    }) : null;
+    if (acquired !== null) {
+      activeHandle = acquired.handle;
+      pooledHandle = acquired.handle;
+      pooledKey = acquired.poolKey;
+      connection = pooledHandle;
+      init = acquired.init;
+      discovery.init = init;
+      try {
+        await setupSession(connection, init, pooledHandle);
+      } catch (poolError) {
+        if (!acquired.reused || isAcpAuthRequired(poolError)) throw poolError;
+        // A warm process either died mid-flight or its server rejects multiple sessions; fall back cleanly.
+        const stillAlive = pooledHandle.alive;
+        if (stillAlive) {
+          host.acpPool.markSingleSession(pooledKey);
+          await pooledHandle.release({ closeSession: false }).catch(() => {});
+        } else {
+          await pooledHandle.close().catch(() => {});
+        }
+        history.length = 0;
+        commands = [];
+        sessionId = target.kind === "resume" ? target.sessionId : "";
+        translator = new AcpTranslator(sessionId, paths, agentKey);
+        await openDedicated();
+      }
+    } else {
+      await openDedicated();
+    }
   } catch (error) {
-    await connection.close();
+    if (pooledHandle !== void 0) await pooledHandle.release({ closeSession: false }).catch(() => {});
+    else await connection?.close();
     if (isAcpAuthRequired(error)) throw new Error(acpText(host.locale(), agy ? "agy-open-required" : "auth-open-required"));
     if (agy && error instanceof Error) throw new Error(agyAuthStderr(initialLaunch, error.message));
     throw error;
   }
   if (sessionId === "") {
-    await connection.close();
+    if (pooledHandle !== void 0) await pooledHandle.release({ closeSession: false }).catch(() => {});
+    else await connection.close();
     throw new Error(`${backendId}: session/new returned no session id`);
   }
   externalTelemetry = __agentboxCreateExternalTelemetryReader(agentKey, { sessionId, cwd });
@@ -29100,6 +29183,7 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
       };
       signal.addEventListener("abort", abort, { once: true });
       let previous;
+      let previousWasPooled = false;
       try {
         const candidateInit = await initialize(candidate);
         signal.throwIfAborted();
@@ -29113,8 +29197,13 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
           if (state.sessionId !== void 0 && state.sessionId !== sessionId) throw new Error("The agent returned a different session");
           const releaseQuestion = confirmed();
           previous = connection;
-          candidates.add(previous);
-          discovery.connections?.delete(previous);
+          previousWasPooled = previous === pooledHandle;
+          if (previousWasPooled) {
+            pooledHandle = void 0;
+          } else {
+            candidates.add(previous);
+            discovery.connections?.delete(previous);
+          }
           clearCancel();
           connection = candidate;
           init = candidateInit;
@@ -29136,8 +29225,12 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
         candidates.delete(candidate);
         if (previous !== void 0) {
           try {
-            await previous.close();
-            candidates.delete(previous);
+            if (previousWasPooled) {
+              await previous.release({ closeSession: false });
+            } else {
+              await previous.close();
+              candidates.delete(previous);
+            }
           } catch {
             host.warn(acpText(host.locale(), "agy-close-failed"));
           }
@@ -29155,6 +29248,9 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
       if (block.type === "text" && block.text) blocks.push({ type: "text", text: block.text });
     }
     if (blocks.length === 0) blocks.push({ type: "text", text: input.text });
+    for (const block of input.contextBlocks ?? []) {
+      if (block.type === "text" && block.text) blocks.push({ type: "text", text: block.text });
+    }
     const caps = promptCapabilities();
     if (caps.image === true) {
       for (const image of input.images ?? []) {
@@ -29214,7 +29310,7 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
       return config.contextWindow;
     }
   };
-  if (connection.alive) {
+  if (pooledHandle === void 0 && connection.alive) {
     discovery.connections ??= /* @__PURE__ */ new Map();
     discovery.connections.set(connection, { init, host, env: initialLaunch.env });
   }
@@ -29379,7 +29475,8 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
       inflightPrompts.clear();
       latestPromptToken = null;
       carriedUsage = void 0;
-      discovery.connections?.delete(connection);
+      const isPooled = pooledHandle !== void 0 && connection === pooledHandle;
+      if (!isPooled) discovery.connections?.delete(connection);
       if (status !== "disposed") {
         authentication?.dispose();
         status = "disposed";
@@ -29388,7 +29485,10 @@ async function openAcpSession(backendId, launch, target, host, agentKey, discove
         emit(settleAll());
         listeners.clear();
       }
-      await Promise.all([connection.close(), ...[...candidates].map((candidate) => candidate.close())]);
+      const closePrimary = isPooled
+        ? pooledHandle.release({ sessionId, closeSession: true })
+        : connection.close();
+      await Promise.all([closePrimary, ...[...candidates].map((candidate) => candidate.close())]);
     }
   };
 }

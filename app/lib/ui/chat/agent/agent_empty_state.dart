@@ -24,11 +24,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../desktop/platform.dart';
 import '../../../l10n/l10n.dart';
+import '../../../plugins/native/native_state.dart';
 import '../../../state/agent_backend_state.dart';
 import '../../../state/agent_settings_state.dart';
 import '../../../state/session_search.dart' show folderLabel;
 import '../../../state/settings_state.dart';
 import '../../../state/workspaces_state.dart' show selectedWorkspaceProvider, workspaceTitle;
+import '../../plugins/native/native_empty_starters.dart';
 import '../../remote/agent_engine_bar.dart' show showAgentEngineSheet;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -59,6 +61,7 @@ class AgentEmptyState extends ConsumerWidget {
     this.started = false,
     this.connected = true,
     this.onWake,
+    this.sessionId,
   });
 
   final String backendId;
@@ -83,6 +86,9 @@ class AgentEmptyState extends ConsumerWidget {
 
   /// A card's prompt.
   final ValueChanged<String> onSuggestion;
+
+  /// Canonical `ext:<backend>:<sessionId>` scope when known, else null.
+  final String? sessionId;
 
   static List<ChatSuggestion> suggestions(L10n l10n) => [
     ChatSuggestion(
@@ -219,7 +225,17 @@ class AgentEmptyState extends ConsumerWidget {
           title: label,
           subtitle: opening || waking ? l10n.agentWaking : agentIntro(l10n, backendId) ?? '',
           options: options,
-          suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions)) ? suggestions(l10n) : const [],
+          suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
+              ? (ref.watch(nativeBridgeProvider) == null
+                    ? suggestions(l10n)
+                    : mergedEmptyStateSuggestions(
+                        context,
+                        ref,
+                        defaults: suggestions(l10n),
+                        backend: backendId,
+                        sessionId: sessionId,
+                      ))
+              : const [],
           tips: tips(l10n, backendId),
           onSuggestion: (suggestion) => onSuggestion(suggestion.prompt),
         ),

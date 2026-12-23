@@ -273,6 +273,8 @@ class _TerminalPageState extends ConsumerState<TerminalPage> {
           tab: selected,
           focusNode: _focus,
           modifiers: _modifiers,
+          cwd: cwd,
+          allowPluginToolbar: true,
         ),
       );
     }

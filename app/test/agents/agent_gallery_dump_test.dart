@@ -1063,7 +1063,7 @@ class _FixedDefaults extends AgentChatDefaultsController {
   AgentChatDefaults build() => _defaultsOf(_id);
 
   @override
-  Future<void> pick({Object? model, Object? mode, Object? effort}) async {}
+  Future<void> pick({Object? model, Object? mode, Object? effort, Object? contextWindow}) async {}
 
   @override
   Future<void> learn(AgentSessionCapabilities caps) async {}

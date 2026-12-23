@@ -961,6 +961,35 @@ void main() {
       {'op': 'channel-models', 'channelId': 'relay', 'endpoints': {'openai': 'https://override.example.com/v1'}},
     ]);
   });
+
+  test('AgentSessionSummary and AgentLiveSession treat non-positive epoch timestamps as null', () async {
+    const validMs = 1760000000000;
+    for (final raw in <Object?>[null, 0, -1, 0.0, -500.0, '0']) {
+      final summary = AgentSessionSummary.fromJson({'id': 's', 'title': 't', 'cwd': '/w', 'updatedAt': raw});
+      expect(summary.updatedAt, isNull, reason: 'updatedAt=$raw should parse as null');
+    }
+
+    final validSummary = AgentSessionSummary.fromJson({
+      'id': 's-ok',
+      'title': 't',
+      'cwd': '/w',
+      'updatedAt': validMs,
+    });
+    expect(validSummary.updatedAt, DateTime.fromMillisecondsSinceEpoch(validMs));
+
+    final live = AgentLiveSession.fromJson({
+      'key': 'acp:dsh/s1',
+      'backendId': 'acp:dsh',
+      'sessionId': 's1',
+      'cwd': '/w',
+      'status': 'idle',
+      'startedAt': 0,
+      'lastActive': validMs,
+    });
+    expect(live.startedAt, isNull);
+    expect(live.lastActive, DateTime.fromMillisecondsSinceEpoch(validMs));
+    expect(AgentHostSettings.idleChoices, containsAll(<int>[0, 5, 10, 30, 60, 120, 240, -1]));
+  });
 }
 
 class _RemoteCarrier extends DshCarrier {

@@ -6,7 +6,7 @@
 import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart';
-import 'package:dsh_remote/dsh_remote.dart' show GatewayPairLink;
+import 'package:dsh_remote/dsh_remote.dart' show GatewayPairLink, RemoteDshClient;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,6 +22,7 @@ import 'computers_state.dart';
 import 'connection_state.dart';
 import 'hosts_state.dart';
 import 'settings_state.dart';
+import 'unified_hosts.dart';
 
 /// This phone among the Hosts. What it passes on from one to another: who is there, the
 /// rooms, and what they say to each other; never a person's chats.
@@ -83,8 +84,8 @@ final _hiveDefaultsProvider = Provider.autoDispose.family<void, _HiveHostClient>
 });
 
 /// Keeps this phone's cross-device [HiveNode] bridge alive while connected to a paired
-/// computer or agent-host-enabled SSH host with [AppSettings.hiveAcross] enabled, so both
-/// sides keep seeing each other in Hive even when [HivePage] is not open on the phone.
+/// computer, relay, or agent-host/joinHive SSH host with [AppSettings.hiveAcross] enabled,
+/// so both sides keep seeing each other in Hive even when [HivePage] is not open on the phone.
 final hiveAcrossBridgeProvider = Provider.autoDispose<void>((ref) {
   if (isDesktop) return;
   final across = ref.watch(settingsProvider.select((s) => s.loaded && s.hiveAcross));
@@ -95,12 +96,18 @@ final hiveAcrossBridgeProvider = Provider.autoDispose<void>((ref) {
   if (remote == null || activeConn!.isLocal || !remote.canReachAgentBackends) return;
   if (active.kind == HostKind.computer && !active.isThisComputer) {
     if (activeConn.kind != HostKind.computer) return;
+  } else if (active.kind == HostKind.relay) {
+    if (activeConn.kind != HostKind.relay) return;
   } else if (active.kind == HostKind.ssh) {
-    if (activeConn.kind != HostKind.ssh || remote.agentHost == null) return;
+    if (activeConn.kind != HostKind.ssh) return;
+    final sshConfig = ref.watch(hostsProvider.select((s) => s.sshById(active.id)));
+    final explicitJoinOrAgentsOnly = sshConfig != null && (sshConfig.joinHive || sshConfig.dshMode == SshDshMode.none);
     final sshOn =
-        (ref.watch(_hiveSshAgentHostIdsProvider).value?.contains(active.id) ?? false) ||
-        (ref.exists(agentHostProvider(active)) &&
-            ref.watch(agentHostProvider(active).select((v) => v.on || v.service != null)));
+        explicitJoinOrAgentsOnly ||
+        (remote.agentHost != null &&
+            ((ref.watch(_hiveSshAgentHostIdsProvider).value?.contains(active.id) ?? false) ||
+                (ref.exists(agentHostProvider(active)) &&
+                    ref.watch(agentHostProvider(active).select((v) => v.on || v.service != null)))));
     if (!sshOn) return;
   } else {
     return;
@@ -128,14 +135,18 @@ final _observedSshAgentHostsProvider = NotifierProvider<_ObservedSshAgentHosts, 
   _ObservedSshAgentHosts.new,
 );
 
+bool _isPinnedJoinHiveSsh(SshHostConfig h) =>
+    h.joinHive && h.hostKeyFingerprint != null && h.hostKeyFingerprint!.isNotEmpty;
+
 /// Saved SSH hosts whose standalone `agent-host` is enabled (`agent_host.on.<id>`
-/// in SharedPreferences, agents-only `SshDshMode.none` unless opted out, or
-/// discovered active in this session and not explicitly turned off).
+/// in SharedPreferences, pinned `joinHive` hosts, or discovered active in this
+/// session and not explicitly turned off). Unpinned SSH hosts are never auto-dialed
+/// for `joinHive`.
 final _hiveSshAgentHostIdsProvider = FutureProvider.autoDispose<List<String>>((ref) async {
   final sshHosts = ref.watch(
     hostsProvider.select(
       (s) => [
-        for (final h in s.ssh) '${h.id}\t${h.dshMode.name}',
+        for (final h in s.ssh) '${h.id}\t${_isPinnedJoinHiveSsh(h) ? 1 : 0}',
       ].join('\n'),
     ),
   );
@@ -152,19 +163,29 @@ final _hiveSshAgentHostIdsProvider = FutureProvider.autoDispose<List<String>>((r
   for (final line in sshHosts.split('\n')) {
     final parts = line.split('\t');
     final id = parts[0];
-    final isAgentsOnly = parts.length > 1 && parts[1] == SshDshMode.none.name;
+    final joinedPinned = parts.length > 1 && parts[1] == '1';
     final pref = prefs?.getBool('agent_host.on.$id');
-    if (pref == true || (pref == null && (isAgentsOnly || observed.contains(id)))) {
+    // On desktop, SshHostConfig.joinHive is the explicit Hive toggle so leaving Hive
+    // removes the host even if agent_host.on.<id> was previously true or observed.
+    if (joinedPinned || (!isDesktop && (pref == true || (pref == null && observed.contains(id))))) {
       enabled.add(id);
     }
   }
   return enabled;
 });
 
-/// Whether any cross-device host (paired computer or agent-host-enabled SSH host) is configured.
+/// Whether any cross-device host (paired computer, online relay host, or Hive-enabled SSH host) is configured.
 final hiveHasCrossDeviceHostsProvider = Provider.autoDispose<bool>((ref) {
-  final hasComputers = ref.watch(computersProvider.select((s) => s.computers.isNotEmpty));
-  if (hasComputers) return true;
+  final computers = ref.watch(computersProvider.select((s) => s.computers));
+  if (computers.isNotEmpty) return true;
+  final hasJoinSsh = ref.watch(hostsProvider.select((s) => s.ssh.any(_isPinnedJoinHiveSsh)));
+  if (hasJoinSsh) return true;
+  if (!isDesktop) {
+    final relayHosts = ref.watch(
+      relayAccountProvider.select((a) => a.value?.signedIn == true ? a.value!.hosts : const <RelayHost>[]),
+    );
+    if (unmergedRelayHosts(relayHosts, computers).isNotEmpty) return true;
+  }
   final sshIds = ref.watch(_hiveSshAgentHostIdsProvider).value ?? const <String>[];
   return sshIds.isNotEmpty;
 });
@@ -362,28 +383,82 @@ List<HiveSource> _hiveSources(Ref ref, {required bool across}) {
   final hiveAcross = ref.watch(settingsProvider.select((s) => s.loaded && s.hiveAcross));
   if (!hiveAcross) return near;
   ref.watch(_hiveIntroductionsProvider);
+  final computers = ref.watch(computersProvider.select((s) => s.computers));
+  final sshHosts = ref.watch(hostsProvider.select((s) => s.ssh));
+  final relayHosts = isDesktop
+      ? const <RelayHost>[]
+      : ref.watch(
+          relayAccountProvider.select((a) => a.value?.signedIn == true ? a.value!.hosts : const <RelayHost>[]),
+        );
   final otherComputers = [
-    for (final computer in ref.watch(computersProvider.select((s) => s.computers.map((c) => c.id).toList())))
-      if (HostRef.computer(computer) != active && HostRef.computer(computer) != here) HostRef.computer(computer),
+    for (final computer in computers)
+      if (HostRef.computer(computer.id) != active && HostRef.computer(computer.id) != here)
+        HostRef.computer(computer.id),
   ];
+  final otherRelays = [
+    for (final relay in unmergedRelayHosts(relayHosts, computers))
+      if (relay.online && HostRef.relay(relay.id, name: relay.name) != active)
+        HostRef.relay(relay.id, name: relay.name),
+  ];
+  // Strictly enforce TOFU for concurrent joinHive auto-dial: unpinned SSH hosts never auto-connect.
+  final pinnedJoinSsh = [
+    for (final ssh in sshHosts)
+      if (_isPinnedJoinHiveSsh(ssh) && HostRef.ssh(ssh.id) != active && HostRef.ssh(ssh.id) != here)
+        HostRef.ssh(ssh.id),
+  ];
+  final pinnedJoinSshSet = pinnedJoinSsh.toSet();
   final otherSsh = [
     for (final sshId in ref.watch(_hiveSshAgentHostIdsProvider).value ?? const <String>[])
-      if (HostRef.ssh(sshId) != active && HostRef.ssh(sshId) != here) HostRef.ssh(sshId),
+      if (HostRef.ssh(sshId) != active &&
+          HostRef.ssh(sshId) != here &&
+          !pinnedJoinSshSet.contains(HostRef.ssh(sshId)))
+        HostRef.ssh(sshId),
   ];
-  final direct = <HiveSource>[...near];
-  final directHostIds = <String>{
-    for (final s in direct)
-      if (s.view.id.isNotEmpty) s.view.id,
-  };
+
+  // Guard against duplicate HiveSources when a paired computer, relay host, or SSH host
+  // reaches the same underlying host (matching view.id or gatewayId).
+  final seenDirectIds = <String>{};
+  void markDirect(HiveSource s) {
+    if (s.view.id.isNotEmpty) seenDirectIds.add(s.view.id);
+    final gatewayId = s.client?.remoteCarrier?.gatewayId;
+    if (gatewayId != null && gatewayId.isNotEmpty) seenDirectIds.add(gatewayId);
+    if (s.host.kind == HostKind.computer && !s.host.isThisComputer && s.host.id.isNotEmpty) {
+      seenDirectIds.add(s.host.id);
+    }
+  }
+
+  bool isDuplicateDirect(HiveSource s) {
+    if (s.view.id.isNotEmpty && seenDirectIds.contains(s.view.id)) return true;
+    final gatewayId = s.client?.remoteCarrier?.gatewayId;
+    if (gatewayId != null && gatewayId.isNotEmpty && seenDirectIds.contains(gatewayId)) return true;
+    if (s.host.kind == HostKind.computer && !s.host.isThisComputer && seenDirectIds.contains(s.host.id)) {
+      return true;
+    }
+    return false;
+  }
+
+  final direct = <HiveSource>[];
+  for (final s in near) {
+    if (direct.isNotEmpty && isDuplicateDirect(s)) continue;
+    markDirect(s);
+    direct.add(s);
+  }
   void addDirect(HostRef host, HostConnection? conn, {required bool requireConnected}) {
     if (requireConnected && conn == null) return;
     final candidate = source(host, conn, phone: false);
     if (requireConnected && candidate.view.id.isEmpty) return;
-    if (candidate.view.id.isNotEmpty && !directHostIds.add(candidate.view.id)) return;
+    if (isDuplicateDirect(candidate)) return;
+    markDirect(candidate);
     direct.add(candidate);
   }
 
   for (final host in otherComputers) {
+    addDirect(host, ref.watch(remoteConnectionProvider(host)).value, requireConnected: false);
+  }
+  for (final host in otherRelays) {
+    addDirect(host, ref.watch(remoteConnectionProvider(host)).value, requireConnected: false);
+  }
+  for (final host in pinnedJoinSsh) {
     addDirect(host, ref.watch(remoteConnectionProvider(host)).value, requireConnected: false);
   }
   for (final host in otherSsh) {
@@ -394,6 +469,7 @@ List<HiveSource> _hiveSources(Ref ref, {required bool across}) {
   // deduplicated against direct sources and matched with online gateway devices on desktop.
   final gatewayDevices = _gatewayDevices(ref);
   final seenHostIds = <String>{
+    ...seenDirectIds,
     for (final s in direct)
       if (s.view.id.isNotEmpty) s.view.id,
   };
@@ -492,6 +568,9 @@ List<HiveSource> _hiveSources(Ref ref, {required bool across}) {
   return [...direct, ...discovered, ...gatewayOnlyPhones];
 }
 
+/// Maximum active member seats allowed in a single Hive room (matches runtime `MAX_SEATS`).
+const hiveMaxRoomSeats = 16;
+
 /// A cell of the honeycomb: an agent, or the person.
 @immutable
 class HiveCell {
@@ -510,6 +589,9 @@ class HiveCell {
     this.still,
     this.asks = const [],
     this.mode,
+    this.model,
+    this.effort,
+    this.cwd,
     this.syntheticBypass = false,
   });
 
@@ -550,6 +632,15 @@ class HiveCell {
 
   /// Effective permission mode of this agent/session, when known.
   final String? mode;
+
+  /// Effective model id of this agent/session, when known.
+  final String? model;
+
+  /// Effective reasoning effort level of this agent/session, when known.
+  final String? effort;
+
+  /// Effective working directory of this agent/session, when known.
+  final String? cwd;
 
   /// True when bypass runs via Host-side synthetic auto-approval.
   final bool syntheticBypass;
@@ -657,6 +748,7 @@ class HiveModel {
     required this.cells,
     required this.rooms,
     required this.events,
+    this.seatCells = const {},
     this.away = const {},
   });
 
@@ -665,12 +757,16 @@ class HiveModel {
   /// Cells by id: the person's first, then device by device.
   final Map<String, HiveCell> cells;
 
+  /// Un-woken room seats on reachable devices: distinct per room and seat so
+  /// multiple instances of the same backend never collide before waking.
+  final Map<String, HiveCell> seatCells;
+
   /// Members of rooms whose device cannot be reached now. They are nowhere on the map, but
   /// what they said stays.
   final Map<String, HiveCell> away;
 
-  /// Whoever [id] is, here or away.
-  HiveCell? who(String? id) => cells[id] ?? away[id];
+  /// Whoever [id] is: on the map, an un-woken room seat, or away.
+  HiveCell? who(String? id) => cells[id] ?? seatCells[id] ?? away[id];
 
   /// The name of the device [cell] is on; null when that cannot be reached.
   String? placeOf(HiveCell cell) => cell.device < 0 ? null : devices[cell.device].name;
@@ -729,13 +825,25 @@ class HiveModel {
     for (final device in devices) {
       device.source.view.rooms.forEach((id, log) => (copies[id] ??= []).add((device, log)));
     }
-    final held = <String, ({RoomTask task, String room})>{}, away = <String, HiveCell>{};
+    final held = <String, ({RoomTask task, String room})>{},
+        seatCells = <String, HiveCell>{},
+        away = <String, HiveCell>{};
     // A cell that is a member's session goes by that member's name.
     final named = <String, String>{};
-    final seatModes = <(String, String), String>{};
-    String absent(RoomSeat seat, {String? key}) {
-      final id = key ?? 'away:${seat.node}/${seat.agent}';
-      away[id] = HiveCell(id: id, device: -1, agent: seat.agent, name: hiveSeatName(seat), mode: seat.mode);
+    final roomSeats = <(String, String), RoomSeat>{};
+    String absent(String roomId, RoomSeat seat, {String? key}) {
+      final id = key ?? 'away:${seat.node}/$roomId/${seat.id}';
+      away[id] = HiveCell(
+        id: id,
+        device: -1,
+        agent: seat.agent,
+        name: hiveSeatName(seat),
+        room: roomId,
+        mode: seat.mode,
+        model: seat.model,
+        effort: seat.effort,
+        cwd: seat.cwd,
+      );
       return id;
     }
 
@@ -753,11 +861,11 @@ class HiveModel {
       final homes = {for (final seat in shown.seats.values) seat.id: deviceOf(seat.node)};
       final seats = {
         roomYou: HiveCell.you,
-        for (final seat in shown.seats.values) seat.id: homes[seat.id]?.cellOfSeat(id, seat) ?? absent(seat),
+        for (final seat in shown.seats.values) seat.id: homes[seat.id]?.cellOfSeat(id, seat) ?? absent(id, seat),
       };
       final eventCells = {
         ...seats,
-        for (final seat in shown.formerSeats.values) seat.id: absent(seat, key: 'former:$id/${seat.id}'),
+        for (final seat in shown.formerSeats.values) seat.id: absent(id, seat, key: 'former:$id/${seat.id}'),
       };
       // Prefer a directly watched Host holding a copy of this room; a room seen only on a
       // remote mesh neighbour is kept read-only so RPCs are not sent to the wrong Host.
@@ -790,9 +898,28 @@ class HiveModel {
       );
       for (final seat in shown.seats.values) {
         final cellId = seats[seat.id]!;
-        if (shown.held(seat.id) case final task?) held[cellId] = (task: task, room: id);
-        if (seat.name.isNotEmpty && (homes[seat.id]?.sits(id, seat) ?? false)) named[cellId] = seat.name;
-        if (seat.mode case final mode?) seatModes[(id, cellId)] = mode;
+        final task = shown.held(seat.id);
+        final home = homes[seat.id];
+        if (home != null && !home.found.containsKey(cellId)) {
+          seatCells[cellId] = HiveCell(
+            id: cellId,
+            device: home.index,
+            agent: seat.agent,
+            name: hiveSeatName(seat),
+            busy: until != null && task?.state == RoomTaskState.doing,
+            waiting: task?.state == RoomTaskState.need,
+            task: task,
+            room: id,
+            mode: seat.mode ?? home.source.defaultModes[seat.agent],
+            model: seat.model,
+            effort: seat.effort,
+            cwd: seat.cwd,
+          );
+        } else {
+          if (task != null) held[cellId] = (task: task, room: id);
+          if (seat.name.isNotEmpty && (home?.sits(id, seat) ?? false)) named[cellId] = seat.name;
+          roomSeats[(id, cellId)] = seat;
+        }
       }
       events.addAll(_eventsOf(id, shown, eventCells));
     });
@@ -837,7 +964,8 @@ class HiveModel {
         final (:task, :room) = held[id] ?? (task: null, room: cell.session?.room);
         // An earlier moment is known by what was in hand, not by what ran.
         final now = until == null, session = now ? cell.session : null;
-        final seatMode = room == null ? null : seatModes[(room, id)];
+        final seat = room == null ? null : roomSeats[(room, id)];
+        final sessionCwd = session?.cwd;
         cells[id] = HiveCell(
           id: id,
           device: device.index,
@@ -852,16 +980,22 @@ class HiveModel {
           doing: session?.doing,
           still: session?.still,
           asks: device.source.direct ? (session?.asks ?? const []) : const [],
-          mode: session?.mode ?? seatMode ?? device.source.defaultModes[cell.agent],
+          mode: session?.mode ?? seat?.mode ?? device.source.defaultModes[cell.agent],
+          model: session?.model ?? seat?.model,
+          effort: session?.effort ?? seat?.effort,
+          cwd: (sessionCwd != null && sessionCwd.isNotEmpty) ? sessionCwd : seat?.cwd,
           syntheticBypass: session?.syntheticBypass ?? false,
         );
       });
     }
     rooms.sort((a, b) => b.last - a.last);
     events
-      ..removeWhere((event) => !cells.containsKey(event.from) && !away.containsKey(event.from))
+      ..removeWhere(
+        (event) =>
+            !cells.containsKey(event.from) && !seatCells.containsKey(event.from) && !away.containsKey(event.from),
+      )
       ..sort((a, b) => a.time - b.time);
-    return HiveModel(devices: sources, cells: cells, rooms: rooms, events: events, away: away);
+    return HiveModel(devices: sources, cells: cells, rooms: rooms, events: events, seatCells: seatCells, away: away);
   }
 
   static Iterable<HiveEvent> _eventsOf(String room, RoomView view, Map<String, String> cells) sync* {
@@ -970,7 +1104,7 @@ class _Device {
 
   String cellOfSeat(String room, RoomSeat seat) {
     final session = source.view.sessions.where((s) => s.room == room && s.seat == seat.id).firstOrNull;
-    return session == null ? '$at/${seat.agent}' : cellOf(session.key);
+    return session == null ? '$at/room/$room/${seat.id}' : cellOf(session.key);
   }
 }
 
@@ -1118,6 +1252,80 @@ final hiveProvider = Provider.autoDispose<HiveModel>((ref) {
   return model;
 });
 
+/// Opens a Hive room on [source] with structured multi-instance [members] (or legacy [agents]).
+Future<String> openHiveRoom(
+  HiveSource source, {
+  required String text,
+  List<RoomMemberSpec>? members,
+  List<String> agents = const [],
+  String? title,
+  String? cwd,
+  Map<String, String> folders = const {},
+  Map<String, String> modes = const {},
+  bool each = false,
+  List<String> first = const [],
+}) async {
+  final watch = source.watch;
+  if (watch == null) throw const DshClosedException('room host is not connected');
+  return watch.openRoom(
+    text: text,
+    members: members,
+    agents: agents,
+    title: title,
+    cwd: cwd,
+    folders: folders,
+    modes: modes,
+    each: each,
+    first: first,
+  );
+}
+
+/// Adds one or more member seats to an existing [room] and returns the created seats.
+Future<List<RoomSeat>> addHiveSeat(HiveRoom room, List<RoomMemberSpec> members) async {
+  final watch = room.source.watch;
+  if (watch == null) throw const DshClosedException('room host is not connected');
+  return watch.addSeat(room.id, members);
+}
+
+/// Updates [seatId]'s configuration in [room] (name, model, effort, cwd, mode, agent, session, reset).
+Future<HiveSeatConfigResult> configureHiveSeat(
+  HiveRoom room,
+  String seatId, {
+  String? name,
+  bool clearName = false,
+  String? model,
+  bool clearModel = false,
+  String? effort,
+  bool clearEffort = false,
+  String? cwd,
+  bool clearCwd = false,
+  String? mode,
+  bool clearMode = false,
+  String? agent,
+  String? session,
+  bool? reset,
+}) async {
+  final watch = room.source.watch;
+  if (watch == null) throw const DshClosedException('room host is not connected');
+  return watch.configureSeat(
+    room.id,
+    seatId,
+    name: name,
+    clearName: clearName,
+    model: model,
+    clearModel: clearModel,
+    effort: effort,
+    clearEffort: clearEffort,
+    cwd: cwd,
+    clearCwd: clearCwd,
+    mode: mode,
+    clearMode: clearMode,
+    agent: agent,
+    session: session,
+    reset: reset,
+  );
+}
+
 /// Changes [seatId]'s permission mode in [room] (persisted in the room log and
 /// applied to its live session). Throws when the room's Host is unreachable.
 Future<void> setHiveSeatMode(HiveRoom room, String seatId, String mode) async {
@@ -1146,12 +1354,33 @@ Future<void> rebindHiveSeat(
   String seatId, {
   String? agent,
   String? session,
+  String? name,
+  bool clearName = false,
   String? cwd,
   String? mode,
+  String? model,
+  bool clearModel = false,
+  String? effort,
+  bool clearEffort = false,
+  bool? reset,
 }) async {
   final watch = room.source.watch;
   if (watch == null) throw const DshClosedException('room host is not connected');
-  await watch.rebindSeat(room.id, seatId, agent: agent, session: session, cwd: cwd, mode: mode);
+  await watch.rebindSeat(
+    room.id,
+    seatId,
+    agent: agent,
+    session: session,
+    name: name,
+    clearName: clearName,
+    cwd: cwd,
+    mode: mode,
+    model: model,
+    clearModel: clearModel,
+    effort: effort,
+    clearEffort: clearEffort,
+    reset: reset,
+  );
 }
 
 /// Permanently deletes [room] on its Host and stops active work in it.
@@ -1183,6 +1412,30 @@ String? hiveSeatEffectiveMode(HiveRoom room, RoomSeat seat, HiveCell? cell) {
     return cell.mode;
   }
   return seat.mode ?? cell?.mode;
+}
+
+/// Effective model id of [seat] in [room]: live session model wins over configured [seat.model].
+String? hiveSeatEffectiveModel(HiveRoom room, RoomSeat seat, HiveCell? cell) {
+  if (cell != null && cell.session != null && cell.room == room.id && cell.model != null) {
+    return cell.model;
+  }
+  return seat.model ?? cell?.model;
+}
+
+/// Effective reasoning effort of [seat] in [room]: live session effort wins over configured [seat.effort].
+String? hiveSeatEffectiveEffort(HiveRoom room, RoomSeat seat, HiveCell? cell) {
+  if (cell != null && cell.session != null && cell.room == room.id && cell.effort != null) {
+    return cell.effort;
+  }
+  return seat.effort ?? cell?.effort;
+}
+
+/// Effective working directory of [seat] in [room]: live session cwd wins over configured [seat.cwd].
+String? hiveSeatEffectiveCwd(HiveRoom room, RoomSeat seat, HiveCell? cell) {
+  if (cell != null && cell.session != null && cell.room == room.id && cell.cwd != null && cell.cwd!.isNotEmpty) {
+    return cell.cwd;
+  }
+  return seat.cwd ?? cell?.cwd;
 }
 
 /// Whether [cell] is running Host-side synthetic bypass specifically for [room].

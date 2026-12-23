@@ -81,6 +81,25 @@ void main() {
     });
   }
 
+  test('the budget counts UTF-8 and a body feed can be read twice', () async {
+    final entry = <Object?>[1, '你好🌷'];
+    expect(feedEntrySize(entry), utf8.encode(jsonEncode(entry)).length);
+    final node = HiveNode('A'), frames = <List<Object?>>[];
+    final link = node.link('B', frames.add);
+    final feed = node.feed('to/B/body/ref')..append('正文');
+    link.receive(['open', 1, 'A/to/B/body/ref', {}]);
+    await Future<void>.delayed(Duration.zero);
+    link.receive(['ack', 1, feed.epoch, 1]);
+    link.receive(['close', 1]);
+    link.receive(['open', 2, 'A/to/B/body/ref', {}]);
+    await Future<void>.delayed(Duration.zero);
+    expect(frames.last[2], [
+      [1, '正文'],
+    ]);
+    link.receive(['open', 3, 'A/to/B/body/missing', {}]);
+    expect(frames.last, ['data', 3, null]);
+  });
+
   test('a compacted feed still leads a late reader to the current state', () {
     final feed = Feed(epoch: 'e')
       ..append('a', {'k': 'draft'})

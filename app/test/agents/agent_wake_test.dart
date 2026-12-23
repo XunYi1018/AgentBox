@@ -396,4 +396,186 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('agent-wake-capsule')), findsNothing);
   });
+
+  test('newChat reuses woken blank session in same cwd and keeps agent awake after history even when autoWake=false', () async {
+    const host = HostRef.ssh('pc-wake-newchat');
+    final tempDir = await Directory.systemTemp.createTemp('agent_wake_newchat_');
+    addTearDown(() => tempDir.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({agentAutoWakePrefsKey: false});
+
+    var seq = 0;
+    final server = _FakeWakeServer();
+    server.handlers['open'] = (req, s) => s.push({
+      'id': req['id'],
+      'ok': true,
+      'result': _attachment('acp:agy', 's-${++seq}', cwd: '/work'),
+    });
+    server.handlers['submit'] = (req, s) {
+      s.push({'id': req['id'], 'ok': true, 'result': {'accepted': true}});
+      s.push({
+        'op': 'events',
+        'key': req['key'],
+        'events': [
+          {
+            'type': 'user.message',
+            'id': req['clientMessageId'],
+            'seq': 1,
+            'time': 1,
+            'source': 'user',
+            'text': req['text'],
+            'blocks': <Object?>[],
+          },
+        ],
+      });
+    };
+
+    final client = server.client();
+    addTearDown(client.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _FixedHost(host)),
+        agentBackendChoiceProvider.overrideWith(() => _FixedChoice('acp:agy')),
+        agentTranscriptCacheProvider.overrideWithValue(AgentTranscriptCache(root: () async => tempDir)),
+        activeConnectionProvider.overrideWithValue(
+          AsyncData<HostConnection?>(
+            HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: 'pc-wake-newchat'),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final sub = container.listen(agentChatProvider, (_, _) {});
+    addTearDown(sub.close);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    // Manual wake once -> s-1 (blank).
+    final notifier = container.read(agentChatProvider.notifier);
+    expect(await notifier.wake(), isTrue);
+    expect(container.read(agentChatProvider).sessionId, 's-1');
+    expect(server.requests.where((r) => r['op'] == 'open'), hasLength(1));
+
+    // Clicking newChat while already on woken 0-message blank session in same cwd is a no-op!
+    await notifier.newChat();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(container.read(agentChatProvider).sessionId, 's-1');
+    expect(server.requests.where((r) => r['op'] == 'open'), hasLength(1));
+    expect(server.requests.where((r) => r['op'] == 'close'), isEmpty);
+
+    // Send a message so s-1 now has history, then click newChat():
+    // even with autoWake=false, because the agent was ALREADY awake, newChat opens s-2 directly!
+    expect(await notifier.send('first prompt'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await notifier.newChat();
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(container.read(agentChatProvider).started, isTrue);
+    expect(container.read(agentChatProvider).sessionId, 's-2');
+    expect(server.requests.where((r) => r['op'] == 'open'), hasLength(2));
+    expect(server.requests.where((r) => r['op'] == 'detach'), hasLength(1));
+  });
+
+  test('brief background pause within parkGraceDelay does not detach; involuntary idle close stays auto-wakeable', () async {
+    const host = HostRef.ssh('pc-wake-park');
+    final tempDir = await Directory.systemTemp.createTemp('agent_wake_park_');
+    addTearDown(() => tempDir.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+
+    final prevGrace = AgentChatController.parkGraceDelay;
+    AgentChatController.parkGraceDelay = const Duration(milliseconds: 120);
+    addTearDown(() => AgentChatController.parkGraceDelay = prevGrace);
+
+    var openCount = 0;
+    final server = _FakeWakeServer();
+    server.handlers['attach'] = (req, s) => s.push({
+      'id': req['id'],
+      'ok': false,
+      'error': {'code': 'not-live', 'message': 'session closed'},
+    });
+    server.handlers['open'] = (req, s) => s.push({
+      'id': req['id'],
+      'ok': true,
+      'result': _attachment(
+        'acp:agy',
+        's-park',
+        events: [
+          {'type': 'user.message', 'id': 'u1', 'seq': 1, 'time': 1, 'source': 'user', 'text': 'hi', 'blocks': <Object?>[]},
+        ],
+      )..['__openCount'] = ++openCount,
+    });
+
+    final client = server.client();
+    addTearDown(client.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _FixedHost(host)),
+        agentBackendChoiceProvider.overrideWith(() => _FixedChoice('acp:agy')),
+        agentBackendsProvider.overrideWith(
+          (ref) async => const AgentBackendsSnapshot(
+            backends: [
+              AgentBackendInfo(
+                id: 'acp:agy',
+                label: 'Antigravity',
+                acp: true,
+                installed: true,
+                auth: 'ok',
+                resumable: true,
+              ),
+            ],
+            live: [],
+          ),
+        ),
+        agentTranscriptCacheProvider.overrideWithValue(AgentTranscriptCache(root: () async => tempDir)),
+        activeConnectionProvider.overrideWithValue(
+          AsyncData<HostConnection?>(
+            HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: 'pc-wake-park'),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final sub = container.listen(agentChatProvider, (_, _) {});
+    addTearDown(sub.close);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(container.read(agentChatProvider).started, isTrue);
+
+    final binding = TestWidgetsFlutterBinding.instance;
+    void goBackground() {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    }
+    void goForeground() {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    addTearDown(() => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+
+    // Pause and resume within 40ms (< 120ms grace): must NOT send detach!
+    goBackground();
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    goForeground();
+    await Future<void>.delayed(const Duration(milliseconds: 140));
+    expect(server.requests.where((r) => r['op'] == 'detach'), isEmpty);
+
+    // Pause and wait past 120ms grace: now detaches cleanly.
+    goBackground();
+    await Future<void>.delayed(const Duration(milliseconds: 160));
+    expect(server.requests.where((r) => r['op'] == 'detach'), hasLength(1));
+
+    // Suppose Host reaped it with reason='idle' while away, then user returns -> auto-wakes cleanly!
+    server.lastSocket!.push({'op': 'closed', 'key': 'acp:agy/s-park', 'reason': 'idle'});
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(container.read(agentChatProvider).asleep, isTrue);
+
+    goForeground();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(container.read(agentChatProvider).started, isTrue);
+    expect(openCount, 2);
+  });
 }

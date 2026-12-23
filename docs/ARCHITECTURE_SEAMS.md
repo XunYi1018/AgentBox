@@ -22,11 +22,12 @@ flowchart TB
       M2["agentbox-migrations.js (Schema 版本迁移守卫 + CLI 锁版策略)"]
       M3["ecosystem.js (多 Agent 插件/Skills/MCP 统一管理)"]
       M4["agentbox-ops.js (快照漫游 / 进程看板 / Remote Control / MCP 体检 / CLI 中心)"]
-      M5["agentbox-workspaces.js (独立工作区注册表 + 目录浏览 Typert RPC)"]
+      M5["agentbox-workspaces.js (独立工作区注册表 + 目录浏览 + 工作区文件检索)"]
       M6["agentbox-context.js (多 Agent 上下文窗口归一化与 DSH/Pi 模型容量调节)"]
       M7["agentbox-multimodal.js (ACP 音频 / PDF / 视频 / 原图多模态直通)"]
       M8["agentbox-telemetry.js (无侵入被动遥测 / 官方插话适配 / 跨 Agent 用量账本)"]
-      M9["agents/hub.js + vendor/* (上游 ACP/Native 会话引擎 — 保持上游结构)"]
+      M9["agentbox-acp-pool.js / agentbox-dsh-title.js / agentbox-mentions.js (热进程池 / DSH 自动命名 / @历史会话)"]
+      M10["agents/hub.js + vendor/* (上游 ACP/Native 会话引擎 — 保持上游结构)"]
     end
     subgraph UserSpace["用户永久数据层 (/root & /usr/local — 升级永不覆盖)"]
       U1["/usr/local/bin/{agy,mcode,dsh,pi,...} + agy.old"]
@@ -37,7 +38,7 @@ flowchart TB
 
   subgraph Flutter["Flutter 跨端 UI"]
     F1["上游共享页面 (Chat / Hive / Companion / Tavern / Settings)"]
-    F2["AgentBox 独占页面 (ui/ecosystem/*, ui/engine/root_container_section.dart)"]
+    F2["AgentBox 独占页面 (ui/ecosystem/*, ui/engine/root_container_section.dart, ui/chat/agent/agent_mention_source.dart)"]
     F3["packages/dsh_client (ecosystem_api.dart + agentbox_ops_api.dart)"]
   end
 
@@ -51,6 +52,7 @@ flowchart TB
   M1 --> M7
   M1 --> M8
   M1 --> M9
+  M1 --> M10
 ```
 
 ---
@@ -61,13 +63,17 @@ flowchart TB
 
 | 上游文件 | AgentBox 挂载点 | 作用 |
 |---|---|---|
-| `runtime/agent-host/lib/server.js` | `runAgentBoxMigrations(dataRoot, ...)`（1 行）、`workspaceRoutes.handle(...)`（1 行）、`opsRoutes.handle(...)`（1 行）、`ecosystemRoutes.handle(...)`（1 行）、`opsRoutes.dispose()`（1 行） | 启动迁移守卫、独立工作区/目录浏览 RPC、运维增强路由、生态管理路由、退出清理 |
-| `runtime/agent-host/lib/agents/hub.js` | `normalizeContextBatch` / `normalizeContextUsageSummary` / `contextEnvOverridesFor` / `ensureDshAcpDefaults` / `setContextWindow` / `modalities` / `AgentBoxUsageLedger` / `dequeue` / 优先插话队列 | Antigravity 上限归一化、DSH 默认视觉修复、多 Agent 上下文长度调节、多模态透传、无侵入插话优先队列与跨 Agent 用量入账 |
-| `runtime/agent-host/lib/vendor/agent-backends/agent-backends.mjs` | `buildUploadedMultimodalBlocks` / `summarizeModalities` / `agentbox-telemetry.js` 被动钩子（`inferAcpToolKind`、`enrichAcpToolInput`、`extractAcpFallbackDiffs`、`canNativeAcpSteer`、`sendNativeAcpSteer`） | 多模态原生块直通、被动步骤/改动文件/解码时长提取、MiniMax Code/Pi 官方插话（严格排除 Antigravity 零侵入） |
+| `runtime/agent-host/lib/server.js` | `runAgentBoxMigrations(dataRoot, ...)`、`idleMs: 120m / maxLive: 4` 默认参数、`workspaceRoutes.handle(...)`、`opsRoutes.handle(...)`、`ecosystemRoutes.handle(...)`、`opsRoutes.dispose()` | Schema v3 启动迁移守卫、温和默认回收策略、独立工作区/文件检索与运维生态路由 |
+| `runtime/agent-host/lib/agents/hub.js` | `normalizeContextBatch` / `normalizeContextUsageSummary` / `contextEnvOverridesFor` / `ensureDshAcpDefaults` / `setContextWindow` / `modalities` / `AgentBoxUsageLedger` / `AcpConnectionPool` / `AgentBoxTitleStore` / `AgentBoxDigestStore` + `resolvePromptMentions` / `dequeue` / 优先插话队列 | 上下文归一化、DSH 默认视觉修复与实时自动命名、热 ACP 进程池复用、@历史会话跨 Agent 注入、永不自动关闭(`-1`)与关闭原因区分 |
+| `runtime/agent-host/lib/vendor/agent-backends/agent-backends.mjs` | `buildUploadedMultimodalBlocks` / `summarizeModalities` / `agentbox-telemetry.js` 被动钩子 / `host.acpPool` 热连接复用与 `input.contextBlocks` 透传 | 多模态原生块直通、被动遥测、MiniMax Code/Pi 官方插话、ACP 多会话进程复用与零污染 `@` 引用块透传（严格保持 Antigravity 零侵入隔离） |
 | `runtime/agent-host/lib/agents/agent-install.js` | `installAgy()` 覆盖前复制 `/usr/local/bin/agy` → `agy.old` | 升级失败一键回滚保护 |
+| `app/lib/state/agent_backend_state.dart` | `newChat()`/`resume()` 延续已唤醒状态与空白会话幂等、`parkGraceDelay` 后台宽限期、按关闭原因区分 `_suppressAutoWake` | 解决新开会话重复唤醒与短时切后台掉线关闭问题 |
+| `app/lib/ui/chat/agent_chat_screen.dart` | `MentionTextController` + `MentionPickerController` + `AgentMentionSource` + NA v1.5 `pluginSources` + `MentionPicker` | 为 Antigravity 与全部外部 Agent 提供统一的 `@历史会话` / `@文件` / `@NA 插件` 交互面板 |
+| `app/lib/ui/remote/remote_screen.dart` | `_showOfficialRelay = true` + `RemotePairingPage` + `_RelayHostsSection` + `_ComputersSection` | 启用自建 Relay/P2P 扫码配对与内置 DSH Remote 远控，同时保留 AgentBox SSH 默认模式 |
 | `packages/dsh_client/lib/dsh_client.dart` | `export 'src/ecosystem_api.dart';`、`export 'src/agentbox_ops_api.dart';` | 导出 AgentBox 客户端 API |
 | `app/lib/runtime/runtime_bridge.dart` & `runtime_state.dart` | Root 模式 / 宿主桥 / 宿主安全审计 / 容器脱敏导出 MethodChannel 封装 | Flutter ↔ Kotlin 原生能力桥 |
 | `app/lib/ui/remote/agents_page.dart` | 顶部卡片内 2 行 `ListPageRow` 调用 `showCliUpdateCenterSheet` 与 `showAgentUsageLedgerSheet` | CLI 版本锁版更新中心与全 Agent 用量统计入口 |
+| `app/android/.../DshFlutterEngine.kt` & `app/android/app/build.gradle.kts` | 注册 `SkydivePlugin()`、引入 WebRTC Android SDK（不接入上游 `RootPlugin`） | 接入 Skydive 实验室实时控屏，同时保持 AgentBox 包名、轻量容器与自有 Root 引擎隔离 |
 | `app/android/.../runtime/RuntimeInstaller.kt` | `schema == 3` 热更新分支 + 多 Agent `ResetKeep` 路径表 | 保证升级与重置均不丢失用户容器及 4 个 Agent 数据 |
 | `app/android/.../runtime/RuntimeController.kt` & `RuntimePlugin.kt` | `RootChrootLaunch`、`HostExecBridge`、宿主安全护栏/审计、容器导入导出与特权一键授权 MethodChannel | 原生 Root 引擎与安全能力入口 |
 | `app/lib/update/update_config.dart` & `release.dart` & `app_info.dart` | 指向 `XunYi1018/AgentBox` GitHub Releases | 应用内自更新源隔离（不误拉上游 dsh-Go 包） |

@@ -23,6 +23,7 @@ export 'src/ecosystem_api.dart';
 export 'src/agentbox_ops_api.dart';
 export 'src/computer_api.dart';
 export 'src/gateway_api.dart';
+export 'src/remote_account_api.dart';
 export 'src/agent_team_api.dart';
 export 'src/agent_transcript.dart';
 export 'src/carrier.dart';

@@ -4,12 +4,13 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export const AGENTBOX_SCHEMA_VERSION = 2;
+export const AGENTBOX_SCHEMA_VERSION = 3;
 
 const PROTECTED_FILES = [
   ['agents', 'mcp-servers.json'],
   ['agents', 'mcp-builtin-overrides.json'],
   ['agents', 'skills-meta.json'],
+  ['session-settings.json'],
   ['cli-policy.json'],
   ['agentbox-schema.json'],
 ];
@@ -89,6 +90,17 @@ async function createPreMigrationBackup(dataRoot, fromVersion, toVersion) {
   return copied;
 }
 
+/** Smoothly upgrade untouched legacy phone session limits (10 min / 2 live -> 120 min / 4 live). */
+async function migrateLegacySessionSettings(dataRoot, logger) {
+  const filePath = join(dataRoot, 'session-settings.json');
+  if (!existsSync(filePath)) return;
+  const current = await readJsonSafe(filePath, null);
+  if (!current || typeof current !== 'object') return;
+  if (current.idleMinutes !== 10 || current.maxLive !== 2) return;
+  await writeJsonAtomic(filePath, { ...current, idleMinutes: 120, maxLive: 4 }, { mode: 0o600 });
+  logger?.info?.('agentbox: upgraded legacy session-settings.json defaults (10m/2 -> 120m/4)');
+}
+
 /**
  * 在 agent-host 启动时执行的幂等非破坏性迁移守卫：
  * 1. 记录当前数据目录的 schemaVersion 与演进历史；
@@ -105,6 +117,9 @@ export async function runAgentBoxMigrations(dataRoot, { appVersion = 'unknown', 
     const backedUp = prevVersion > 0
       ? await createPreMigrationBackup(dataRoot, prevVersion, AGENTBOX_SCHEMA_VERSION).catch(() => 0)
       : 0;
+    if (prevVersion < 3) {
+      await migrateLegacySessionSettings(dataRoot, logger).catch(() => {});
+    }
     const history = Array.isArray(state?.history) ? state.history.slice(-19) : [];
     history.push({
       from: prevVersion,

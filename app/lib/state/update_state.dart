@@ -381,10 +381,7 @@ class AppUpdateController extends Notifier<AppUpdateState> {
   Future<void> get ready => _loading;
 
   Future<void> _load() async {
-    if (_disabled) {
-      state = state.copyWith(loaded: true, installable: false, noticeOnly: false, autoCheck: false);
-      return;
-    }
+    if (_disabled) return;
     final prefs = await SharedPreferences.getInstance();
     if (_noticeOnly) {
       await _loadNotice(prefs);

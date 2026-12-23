@@ -71,7 +71,7 @@ export function createAgentRemote(ctx, { getHub }) {
   return service;
 }
 
-export function mountAgentHost(ctx, { hub: injected, skips } = {}) {
+export function mountAgentHost(ctx, { hub: injected, skips, onSessionEvent } = {}) {
   const dataRoot = join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'dsh-go', 'agents');
   let hub = injected, disposed = false;
   const getHub = () => {
@@ -79,6 +79,7 @@ export function mountAgentHost(ctx, { hub: injected, skips } = {}) {
     if (hub) return hub;
     hub = new AgentHub({
       dataRoot, logger: ctx.logger, peers: [dsh.driver],
+      ...(typeof onSessionEvent === 'function' ? { onSessionEvent } : {}),
     });
     dsh.use(hub.peers);
     return hub;

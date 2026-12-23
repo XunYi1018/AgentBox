@@ -178,7 +178,16 @@ class AgentHostLimitsCard extends ConsumerWidget {
     final settings = ref.watch(agentHostSettingsProvider).value;
     final autoWake = ref.watch(agentAutoWakeProvider);
     final messenger = ScaffoldMessenger.maybeOf(context);
-    String idle(int minutes) => minutes == 0 ? l10n.agentLimitsIdleNow : l10n.agentLimitsIdleMinutes(minutes);
+    final isZh = l10n.localeName.startsWith('zh');
+    String idle(int minutes) {
+      if (minutes < 0) return isZh ? '永不自动关闭' : 'Never';
+      if (minutes == 0) return l10n.agentLimitsIdleNow;
+      if (minutes >= 120 && minutes % 60 == 0) {
+        final hours = minutes ~/ 60;
+        return isZh ? '$hours 小时' : '$hours hours';
+      }
+      return l10n.agentLimitsIdleMinutes(minutes);
+    }
 
     Future<void> set({int? idleMinutes, int? maxLive}) async {
       Feel.tick();
