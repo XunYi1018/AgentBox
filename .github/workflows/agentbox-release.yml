@@ -34,6 +34,8 @@ env:
   NODE_MIRROR: https://nodejs.org/dist
   NPM_REGISTRY: https://registry.npmjs.org
   ANDROID_NDK_VERSION: 29.0.14206865
+  FLUTTER_VERSION: 3.47.7
+  DSH_MAVEN_MIRRORS: '0'
 
 jobs:
   build-arm64-apk:
@@ -84,6 +86,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
