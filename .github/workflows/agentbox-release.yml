@@ -71,7 +71,8 @@ jobs:
       - name: Install Linux container build tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends debootstrap xz-utils curl python3 binutils
+          sudo apt-get install -y --no-install-recommends debootstrap qemu-user-static binfmt-support xz-utils curl python3 binutils
+          sudo update-binfmts --enable qemu-aarch64 || true
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -103,7 +104,7 @@ jobs:
 
       - name: Build lightweight Debian Slim runtime & host bundle
         run: |
-          sudo -E SLIM_CACHE=/tmp/agentbox-slim-cache SLIM_WORK=/tmp/agentbox-slim-work \
+          sudo env SLIM_CACHE=/tmp/agentbox-slim-cache SLIM_WORK=/tmp/agentbox-slim-work \
             DEBIAN_MIRROR="$DEBIAN_MIRROR" APT_TARGET_MIRROR="$APT_TARGET_MIRROR" \
             NODE_MIRROR="$NODE_MIRROR" NPM_REGISTRY="$NPM_REGISTRY" \
             bash runtime/build-slim-runtime.sh
