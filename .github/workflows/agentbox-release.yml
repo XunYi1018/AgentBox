@@ -71,8 +71,9 @@ jobs:
       - name: Install Linux container build tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends debootstrap qemu-user-static binfmt-support xz-utils curl python3 binutils
-          sudo update-binfmts --enable qemu-aarch64 || true
+          sudo apt-get install -y --no-install-recommends debootstrap qemu-user-binfmt xz-utils curl python3 binutils
+          sudo systemctl restart systemd-binfmt || true
+          ls -la /proc/sys/fs/binfmt_misc/qemu-aarch64 || true
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
