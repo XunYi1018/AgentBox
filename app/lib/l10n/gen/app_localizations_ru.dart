@@ -31319,8 +31319,33 @@ class L10nRu extends L10n {
   String get skydiveSettings => 'Разрешить действия в настройках';
 
   @override
+  String get skydivePermissions => 'Разрешения на управление';
+
+  @override
+  String get skydivePermissionsHint => 'DSH Go, системные настройки, запросы разрешений и другое';
+
+  @override
+  String get skydiveLiveGrants => 'Изменения сохраняются автоматически и действуют со следующего сеанса';
+
+  @override
+  String get skydiveOwnAppHint => 'Можно читать чаты, менять настройки и нажимать «Стоп» и «Подтвердить».';
+
+  @override
+  String get skydiveSystemUi => 'Системные разрешения и безопасность';
+
+  @override
+  String get skydiveProtectedHint =>
+      'Доступ к приложениям из встроенного списка защиты. Возможна потеря денег. Ваши запреты сохраняются.';
+
+  @override
+  String get skydiveSecretsHint => 'Ввод в конфиденциальные поля только на основном экране в режиме спецвозможностей.';
+
+  @override
+  String get skydiveAccessDisconnected => 'Специальные возможности включены, но служба ещё не подключена';
+
+  @override
   String get skydiveSettingsHint =>
-      'Только системные настройки. Финансовые экраны и экраны безопасности остаются под защитой';
+      'Разрешить управление настройками. Доступ к запросам разрешений включается отдельно.';
 
   @override
   String get skydiveContext => 'Умная помощь по интерфейсу';
@@ -31333,7 +31358,35 @@ class L10nRu extends L10n {
   String get skydiveInitialApp => 'Что открыть первым на фоновом экране';
 
   @override
-  String get skydiveInitialAppHint => 'Например, com.android.settings';
+  String get skydiveInitialAppHint => 'Поиск по названию или имени пакета';
+
+  @override
+  String get skydivePickApp => 'Выбрать приложение';
+
+  @override
+  String get skydiveAppMissing => 'Приложение не найдено. Выберите другое.';
+
+  @override
+  String get skydiveAppLaunchFailed =>
+      'Не удалось открыть приложение на фоновом экране. Выберите другое или используйте основной экран.';
+
+  @override
+  String get skydiveFloatingPreview => 'Плавающее окно';
+
+  @override
+  String get skydivePreview => 'Просмотр фонового экрана';
+
+  @override
+  String get skydivePreviewWaiting => 'Ожидание изображения…';
+
+  @override
+  String get skydivePreviewFailed => 'Просмотр недоступен. Фоновый сеанс продолжается.';
+
+  @override
+  String get skydiveAppNoResults => 'Приложения не найдены. Введите полное имя пакета и нажмите Enter.';
+
+  @override
+  String get skydiveAppListFailed => 'Не удалось загрузить список. Введите полное имя пакета и нажмите Enter.';
 
   @override
   String get skydiveTest => 'Проверка связи';
@@ -31364,7 +31417,8 @@ class L10nRu extends L10n {
   String get skydiveUnknownError => 'Неизвестная ошибка';
 
   @override
-  String get skydiveHintPlan => 'Проверьте, доступен ли Skydive в вашем тарифе и регионе.';
+  String get skydiveHintForbidden =>
+      'Сервер отклонил подключение (403). Возможные причины — версия приложения, права доступа к аккаунту или регион.';
 
   @override
   String get skydiveHintAuth => 'Срок входа истёк. Войдите заново через браузер.';
@@ -31833,6 +31887,10 @@ class L10nRu extends L10n {
 
   @override
   String get porchHiddenHint => 'Скрывает визитку и останавливает сигналы; альбом сохраняется';
+
+  @override
+  String get porchMailPaused =>
+      'Почта приостановлена. Знакомства и визиты временно недоступны. Карточки по-прежнему работают.';
 
   @override
   String get porchFailOffline => 'Не удаётся выйти на поверхность — попробуй позже';

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { acceptUpgrade } from './ws.js';
 
 export const TERMINAL_PREFIX = '/dsh-go/v1/terminal';
@@ -14,6 +15,7 @@ export const TERMINAL_WS_PATH = `${TERMINAL_PREFIX}/ws`;
 const MAX_TERMINALS = 8;
 const MAX_HISTORY_BYTES = 256 * 1024;
 const MAX_INPUT_BYTES = 65536;
+const WS_HIGH_WATER_BYTES = 1024 * 1024;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 
@@ -58,8 +60,12 @@ class TerminalSession {
     this.exitCode = null;
     this.error = null;
     this.sequence = 0;
-    this.history = '';
+    this.historyChunks = [];
+    this.historyBytes = 0;
     this.clients = new Set();
+    this.sockets = new Map();
+    this.drainListeners = new Map();
+    this.paused = false;
     this.writer = null;
     this.ctrl = null;
     this.proc = null;
@@ -103,19 +109,35 @@ class TerminalSession {
       return;
     }
 
-    const onChunk = chunk => {
-      const text = chunk.toString('utf8');
+    this.proc.stdin?.on('error', () => {});
+    this.ctrl?.on('error', () => {});
+
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const emitText = text => {
       if (!text) return;
-      this.history += text;
-      if (Buffer.byteLength(this.history, 'utf8') > MAX_HISTORY_BYTES) {
-        this.history = this.history.slice(-Math.floor(MAX_HISTORY_BYTES * 0.8));
+      const buf = Buffer.from(text, 'utf8');
+      this.historyChunks.push(buf);
+      this.historyBytes += buf.length;
+      if (this.historyBytes > MAX_HISTORY_BYTES) {
+        const target = Math.floor(MAX_HISTORY_BYTES * 0.8);
+        let combined = Buffer.concat(this.historyChunks, this.historyBytes);
+        let start = Math.max(0, combined.length - target);
+        // Advance past UTF-8 continuation bytes so truncation never splits a code point.
+        while (start < combined.length && (combined[start] & 0xc0) === 0x80) start += 1;
+        combined = combined.subarray(start);
+        this.historyChunks = combined.length > 0 ? [Buffer.from(combined)] : [];
+        this.historyBytes = combined.length;
       }
       this.sequence += 1;
       this.broadcast({ type: 'output', sequence: this.sequence, data: text });
+      this.updateBackpressure();
     };
 
-    this.proc.stdout?.on('data', onChunk);
-    this.proc.stderr?.on('data', onChunk);
+    this.proc.stdout?.on('data', chunk => emitText(stdoutDecoder.write(chunk)));
+    this.proc.stdout?.on('end', () => emitText(stdoutDecoder.end()));
+    this.proc.stderr?.on('data', chunk => emitText(stderrDecoder.write(chunk)));
+    this.proc.stderr?.on('end', () => emitText(stderrDecoder.end()));
     this.proc.on('error', err => {
       this.state = 'failed';
       this.error = String(err?.message ?? err);
@@ -128,6 +150,38 @@ class TerminalSession {
       }
       this.broadcastState();
     });
+  }
+
+  historyText() {
+    if (this.historyBytes === 0) return '';
+    return Buffer.concat(this.historyChunks, this.historyBytes).toString('utf8');
+  }
+
+  updateBackpressure() {
+    let congested = false;
+    for (const [ws, socket] of this.sockets.entries()) {
+      if (!socket || socket.destroyed) continue;
+      if ((socket.writableLength ?? 0) > WS_HIGH_WATER_BYTES) {
+        congested = true;
+        if (!this.drainListeners.has(ws)) {
+          const onDrain = () => {
+            this.drainListeners.delete(ws);
+            this.updateBackpressure();
+          };
+          this.drainListeners.set(ws, onDrain);
+          socket.once('drain', onDrain);
+        }
+      }
+    }
+    if (congested && !this.paused) {
+      this.paused = true;
+      this.proc?.stdout?.pause();
+      this.proc?.stderr?.pause();
+    } else if (!congested && this.paused) {
+      this.paused = false;
+      this.proc?.stdout?.resume();
+      this.proc?.stderr?.resume();
+    }
   }
 
   info() {
@@ -159,9 +213,10 @@ class TerminalSession {
     }
   }
 
-  attach(ws) {
+  attach(ws, socket) {
     const prevWriter = this.writer;
     this.clients.add(ws);
+    if (socket) this.sockets.set(ws, socket);
     this.writer = ws;
     if (prevWriter && prevWriter !== ws) {
       try { prevWriter.send(JSON.stringify({ type: 'state', info: this.info(), writable: false })); } catch {}
@@ -170,7 +225,7 @@ class TerminalSession {
     ws.send(JSON.stringify({
       type: 'snapshot',
       sequence: this.sequence,
-      screen: this.history,
+      screen: this.historyText(),
       info: this.info(),
       writable,
       inputWindow: { maxBytes: 1024 * 1024, frameOverheadBytes: 128 },
@@ -195,7 +250,11 @@ class TerminalSession {
           return;
         }
         try {
-          this.proc?.stdin?.write(data, 'utf8');
+          if (!this.proc?.stdin || this.proc.stdin.destroyed || !this.proc.stdin.writable) {
+            ws.send(JSON.stringify({ type: 'ack', sequence: seq, refusal: 'write-failed' }));
+            return;
+          }
+          this.proc.stdin.write(data, 'utf8');
           ws.send(JSON.stringify({ type: 'ack', sequence: seq }));
         } catch {
           ws.send(JSON.stringify({ type: 'ack', sequence: seq, refusal: 'write-failed' }));
@@ -205,7 +264,9 @@ class TerminalSession {
           this.cols = clamp(msg.cols, 10, 500, this.cols);
           this.rows = clamp(msg.rows, 4, 200, this.rows);
           try {
-            this.ctrl?.write(`R ${this.cols} ${this.rows}\n`);
+            if (this.ctrl && !this.ctrl.destroyed && this.ctrl.writable) {
+              this.ctrl.write(`R ${this.cols} ${this.rows}\n`);
+            }
           } catch { /* ignore */ }
         }
         ws.send(JSON.stringify({ type: 'ack', sequence: seq }));
@@ -214,6 +275,12 @@ class TerminalSession {
 
     ws.once('close', () => {
       this.clients.delete(ws);
+      const sock = this.sockets.get(ws);
+      const onDrain = this.drainListeners.get(ws);
+      if (sock && onDrain) sock.removeListener('drain', onDrain);
+      this.drainListeners.delete(ws);
+      this.sockets.delete(ws);
+      this.updateBackpressure();
       if (this.writer === ws) {
         this.writer = [...this.clients].at(-1) ?? null;
         this.broadcastState();
@@ -222,6 +289,16 @@ class TerminalSession {
   }
 
   close() {
+    for (const [ws, onDrain] of this.drainListeners.entries()) {
+      this.sockets.get(ws)?.removeListener('drain', onDrain);
+    }
+    this.drainListeners.clear();
+    this.sockets.clear();
+    if (this.paused) {
+      this.paused = false;
+      this.proc?.stdout?.resume();
+      this.proc?.stderr?.resume();
+    }
     for (const c of this.clients) {
       try { c.close(1000, 'terminal closed'); } catch {}
     }
@@ -294,6 +371,19 @@ export function createTerminalRoutes({ send, readJson, error, resolveEnv }) {
       const cols = clamp(body.cols, 10, 500, DEFAULT_COLS);
       const rows = clamp(body.rows, 4, 200, DEFAULT_ROWS);
       const env = (await resolveEnv?.().catch(() => undefined)) ?? process.env;
+      if (disposed) {
+        error(res, 503, 'disposed', 'terminal service is closing');
+        return true;
+      }
+      // Re-check after await so concurrent creates cannot overwrite or exceed MAX_TERMINALS.
+      if (terminals.has(id)) {
+        send(res, 200, { v: 1, terminal: terminals.get(id).info() });
+        return true;
+      }
+      if (terminals.size >= MAX_TERMINALS) {
+        error(res, 409, 'terminal-limit', `at most ${MAX_TERMINALS} terminals can be open`);
+        return true;
+      }
       const session = new TerminalSession({
         id, shell, cwd, cols, rows,
         title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : undefined,
@@ -340,7 +430,7 @@ export function createTerminalRoutes({ send, readJson, error, resolveEnv }) {
     }
     const ws = acceptUpgrade(req, socket, head, { maxMessage: 2 * 1024 * 1024 });
     if (!ws) return;
-    session.attach(ws);
+    session.attach(ws, socket);
   }
 
   return {

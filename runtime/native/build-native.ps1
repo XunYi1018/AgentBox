@@ -5,7 +5,15 @@ $OutJni = Join-Path $RepoRoot "runtime\out-native\jniLibs\arm64-v8a"
 $OutGuest = Join-Path $RepoRoot "runtime\out-native\guest-bin\arm64-v8a"
 New-Item -ItemType Directory -Force -Path $OutJni, $OutGuest | Out-Null
 
-$NdkRoot = if ($env:ANDROID_NDK_HOME) { $env:ANDROID_NDK_HOME } else { "C:\Tools\android-sdk\ndk\29.0.14206865" }
+$NdkRoot = if ($env:ANDROID_NDK_HOME) {
+    $env:ANDROID_NDK_HOME
+} elseif ($env:ANDROID_HOME -and (Test-Path (Join-Path $env:ANDROID_HOME "ndk"))) {
+    $latest = Get-ChildItem (Join-Path $env:ANDROID_HOME "ndk") -Directory | Sort-Object Name -Descending | Select-Object -First 1
+    if ($latest) { $latest.FullName } else { $null }
+} else {
+    $null
+}
+if (-not $NdkRoot) { throw "Android NDK not found. Set ANDROID_NDK_HOME or install an NDK under `$env:ANDROID_HOME\ndk." }
 $Clang = Join-Path $NdkRoot "toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android29-clang.cmd"
 $Strip = Join-Path $NdkRoot "toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-strip.exe"
 

@@ -475,11 +475,11 @@ extension AgentBoxOpsApi on DshClient {
     if (cwd.trim().isEmpty) return const [];
     try {
       final conn = await _opsConnection();
-      final uri = Uri(
-        path: '$ecosystemApiPrefix/workspace-files',
-        queryParameters: {'cwd': cwd, 'q': query},
+      final res = await conn.get(
+        '$ecosystemApiPrefix/workspace-files',
+        query: {'cwd': cwd, 'q': query},
+        timeout: const Duration(seconds: 8),
       );
-      final res = await conn.get(uri.toString(), timeout: const Duration(seconds: 8));
       final body = _decodeOps('/workspace-files', res);
       return [for (final item in asListOrEmpty(body['files'])) ?FileReferenceCandidate.fromJson(item)];
     } catch (_) {

@@ -47,7 +47,7 @@ AgentBox 基于 `ccch1mneyyy/dsh-Go`（AGPL-3.0）构建，目标是**长期独�
 .\runtime\native\build-native.ps1
 
 # 2. 极速刷新 host-arm64-v8a.tar.xz + 原生 jniLibs + manifest.json（不触碰 base）
-wsl -u root -- bash -c "cd /mnt/c/Users/MindTrace/Downloads/Antigravity/dsh-Go-mod && bash runtime/build-slim-runtime.sh --host-only"
+wsl -u root -- bash -c "cd /mnt/c/path/to/AgentBox && bash runtime/build-slim-runtime.sh --host-only"
 
 # 3. 后端语法检查 + Dart/Flutter 静态检查（必须 0 issues）
 node --check runtime/agent-host/lib/server.js

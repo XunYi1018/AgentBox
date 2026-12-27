@@ -12,7 +12,7 @@
 //   - GET  /dsh-go/v1/ecosystem/workspaces（调试与运维只读快照）
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix } from 'node:path';
 
@@ -75,9 +75,14 @@ function rpcErr(send, res, rpcId, code, message, details = {}) {
 
 async function writeFileAtomic(filePath, content, mode = 0o600) {
   await mkdir(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, content, { encoding: 'utf8', mode });
-  await rename(tmp, filePath);
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, content, { encoding: 'utf8', mode });
+    await rename(tmp, filePath);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 async function isDirectoryPath(targetPath) {
@@ -419,16 +424,24 @@ export function createAgentBoxWorkspaceRoutes({ dataRoot, send, readJson }) {
       return { files: [] };
     }
     const root = normalizePosixPath(rawCwd);
-    const query = rawQuery.trim().replace(/^\/+/, '').toLowerCase();
-    const slashIdx = query.lastIndexOf('/');
-    const dirPrefix = slashIdx >= 0 ? query.slice(0, slashIdx) : '';
-    const leafQuery = slashIdx >= 0 ? query.slice(slashIdx + 1) : query;
+    const cleanQuery = rawQuery.trim().replace(/^\/+/, '');
+    const slashIdx = cleanQuery.lastIndexOf('/');
+    const dirPrefix = slashIdx >= 0 ? cleanQuery.slice(0, slashIdx) : '';
+    const leafQuery = (slashIdx >= 0 ? cleanQuery.slice(slashIdx + 1) : cleanQuery).toLowerCase();
+    const query = cleanQuery.toLowerCase();
 
     // Drill-down listing when the query contains a slash (`src/` or `src/ut`).
     if (slashIdx >= 0) {
+      let realRoot;
+      try { realRoot = normalizePosixPath(await realpath(root)); } catch { return { files: [] }; }
       const targetDir = normalizePosixPath(dirPrefix ? `${root}/${dirPrefix}` : root);
-      if (targetDir !== root && !targetDir.startsWith(`${root}/`)) return { files: [] };
-      const dirents = await readdir(targetDir, { withFileTypes: true }).catch(() => []);
+      const rootPrefix = root === '/' ? '/' : `${root}/`;
+      if (targetDir !== root && !targetDir.startsWith(rootPrefix)) return { files: [] };
+      let realTarget;
+      try { realTarget = normalizePosixPath(await realpath(targetDir)); } catch { return { files: [] }; }
+      const realRootPrefix = realRoot === '/' ? '/' : `${realRoot}/`;
+      if (realTarget !== realRoot && !realTarget.startsWith(realRootPrefix)) return { files: [] };
+      const dirents = await readdir(realTarget, { withFileTypes: true }).catch(() => []);
       const results = [];
       for (const ent of dirents) {
         if (ent.name === '.git' || ent.name === 'node_modules') continue;

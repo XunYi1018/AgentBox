@@ -29,7 +29,7 @@ NODE_MIRROR="${NODE_MIRROR:-https://npmmirror.com/mirrors/node}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 TERMUX_REPO="${TERMUX_REPO:-https://packages.termux.dev/apt/termux-main}"
 
-PROOT_VERSION="5.1.107.105"
+PROOT_VERSION="5.1.107.106"
 TALLOC_VERSION="2.6.0"
 SHMEM_VERSION="0.7"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1767225600}"
@@ -79,7 +79,7 @@ build_jnilibs() {
   local shmem_deb="$CACHE/termux/libandroid-shmem_${SHMEM_VERSION}_aarch64.deb"
 
   fetch "$TERMUX_REPO/pool/main/p/proot/proot_${PROOT_VERSION}_aarch64.deb" "$proot_deb" \
-    "da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439"
+    "0ac16044ed235e085e9f18ad834ae96220ef46d60a81449b60a65aa18de7c5fa"
   fetch "$TERMUX_REPO/pool/main/libt/libtalloc/libtalloc_${TALLOC_VERSION}_aarch64.deb" "$talloc_deb" \
     "9e1a28ccd53d96cf3f45ee51275f006f642cada4ee551dc38a1a96d4978d753d"
   fetch "$TERMUX_REPO/pool/main/liba/libandroid-shmem/libandroid-shmem_${SHMEM_VERSION}_aarch64.deb" "$shmem_deb" \

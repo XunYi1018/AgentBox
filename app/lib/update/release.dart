@@ -37,6 +37,22 @@ final _desktopZipPattern = RegExp(r'^dsh-go-windows-x64-(.+)\.zip$');
 /// directory, so nothing that climbs out of it.
 final _fileName = RegExp(r'^[0-9A-Za-z][0-9A-Za-z._+-]*$');
 
+/// Release tags become URL path segments (`.../releases/download/<tag>/...`).
+final _tagName = RegExp(r'^[0-9A-Za-z._+-]+$');
+
+bool _isValidTag(String tag) => _tagName.hasMatch(tag) && !tag.contains('..');
+
+bool _isLoopbackHost(String host) {
+  final h = host.toLowerCase();
+  return h == 'localhost' || h == '127.0.0.1' || h == '::1' || h == '[::1]';
+}
+
+bool _isAllowedUpdateUrl(Uri? url) {
+  if (url == null || !url.hasScheme || url.host.isEmpty) return false;
+  if (url.scheme == 'https') return true;
+  return url.scheme == 'http' && _isLoopbackHost(url.host);
+}
+
 /// One downloadable APK.
 class ReleaseAsset {
   const ReleaseAsset({required this.name, required this.url, this.size, this.sha256});
@@ -226,7 +242,7 @@ ReleaseInfo parseGithubRelease(Object? json) {
   if (json['draft'] == true) throw const FormatException('draft release');
   final tag = json['tag_name'];
   final version = tag is String ? AppVersion.tryParse(tag) : null;
-  if (version == null) throw FormatException('unrecognised tag: $tag');
+  if (version == null || !_isValidTag(tag as String)) throw FormatException('unrecognised tag: $tag');
   final apks = <ApkFlavor, ReleaseAsset>{};
   ReleaseAsset? desktopSetup;
   ReleaseAsset? desktopZip;
@@ -234,15 +250,16 @@ ReleaseInfo parseGithubRelease(Object? json) {
   for (final asset in (json['assets'] as List?)?.whereType<Map>() ?? const <Map>[]) {
     final name = asset['name'];
     final url = Uri.tryParse(asset['browser_download_url'] as String? ?? '');
-    if (name is! String || url == null || !url.hasScheme) continue;
+    if (name is! String || !_isAllowedUpdateUrl(url)) continue;
+    final assetUrl = url!;
     if (name == checksumsName) {
-      checksums = url;
+      checksums = assetUrl;
       continue;
     }
     if (_desktopSetupPattern.hasMatch(name)) {
       desktopSetup = ReleaseAsset(
         name: name,
-        url: url,
+        url: assetUrl,
         size: (asset['size'] as num?)?.toInt(),
         sha256: normalizeSha256(asset['digest']),
       );
@@ -251,7 +268,7 @@ ReleaseInfo parseGithubRelease(Object? json) {
     if (_desktopZipPattern.hasMatch(name)) {
       desktopZip = ReleaseAsset(
         name: name,
-        url: url,
+        url: assetUrl,
         size: (asset['size'] as num?)?.toInt(),
         sha256: normalizeSha256(asset['digest']),
       );
@@ -262,7 +279,7 @@ ReleaseInfo parseGithubRelease(Object? json) {
     if (flavor == null) continue;
     apks[flavor] = ReleaseAsset(
       name: name,
-      url: url,
+      url: assetUrl,
       size: (asset['size'] as num?)?.toInt(),
       sha256: normalizeSha256(asset['digest']),
     );
@@ -270,7 +287,7 @@ ReleaseInfo parseGithubRelease(Object? json) {
   final title = json['name'];
   return ReleaseInfo(
     version: version,
-    tag: tag as String,
+    tag: tag,
     apks: apks,
     desktopAsset: desktopSetup ?? desktopZip,
     // Release bodies edited on github.com come with CRLF line ends.
@@ -285,14 +302,17 @@ ReleaseInfo parseGithubRelease(Object? json) {
 /// Parses an `update.json` manifest ([ReleaseInfo.toManifestJson]). Relative
 /// asset URLs resolve against [base] (the manifest's own URL); a missing URL
 /// means the GitHub release asset for the tag. Files named anything but a
-/// plain file name, and incomplete patch entries, are left out.
+/// plain file name, non-HTTPS (non-loopback) asset URLs, and incomplete patch
+/// entries are left out.
 ReleaseInfo parseUpdateManifest(Object? json, {Uri? base}) {
   if (json is! Map) throw const FormatException('manifest is not an object');
   final schema = json['schema'];
   if (schema is num && schema.toInt() > 1) throw FormatException('unsupported manifest schema $schema');
   final version = AppVersion.tryParse(json['version'] as String?);
   if (version == null) throw FormatException('unrecognised version: ${json['version']}');
-  final tag = json['tag'] as String? ?? 'v${version.name}';
+  final rawTag = json['tag'];
+  final tag = rawTag == null ? 'v${version.name}' : (rawTag is String ? rawTag : '');
+  if (!_isValidTag(tag)) throw FormatException('invalid tag: $rawTag');
   final apks = <ApkFlavor, ReleaseAsset>{};
   ReleaseAsset? desktopAsset;
   final assets = json['assets'];
@@ -304,10 +324,10 @@ ReleaseInfo parseUpdateManifest(Object? json, {Uri? base}) {
         if (name == null || !_fileName.hasMatch(name)) continue;
         final raw = value['url'] as String?;
         final url = raw == null ? githubReleaseAsset(tag, name) : (base?.resolve(raw) ?? Uri.tryParse(raw));
-        if (url == null || !url.hasScheme) continue;
+        if (!_isAllowedUpdateUrl(url)) continue;
         desktopAsset = ReleaseAsset(
           name: name,
-          url: url,
+          url: url!,
           size: (value['size'] as num?)?.toInt(),
           sha256: normalizeSha256(value['sha256']),
         );
@@ -318,10 +338,10 @@ ReleaseInfo parseUpdateManifest(Object? json, {Uri? base}) {
       final name = value['name'] as String? ?? apkAssetName(version, flavor);
       final raw = value['url'] as String?;
       final url = raw == null ? githubReleaseAsset(tag, name) : (base?.resolve(raw) ?? Uri.tryParse(raw));
-      if (url == null || !url.hasScheme || !_fileName.hasMatch(name)) continue;
+      if (!_isAllowedUpdateUrl(url) || !_fileName.hasMatch(name)) continue;
       apks[flavor] = ReleaseAsset(
         name: name,
-        url: url,
+        url: url!,
         size: (value['size'] as num?)?.toInt(),
         sha256: normalizeSha256(value['sha256']),
       );

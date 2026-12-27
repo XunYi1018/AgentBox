@@ -30433,7 +30433,33 @@ class L10nEs extends L10n {
   String get skydiveSettings => 'Permitir actuar en Ajustes';
 
   @override
-  String get skydiveSettingsHint => 'Solo Ajustes. Las pantallas financieras y de seguridad siguen protegidas';
+  String get skydivePermissions => 'Permisos de control';
+
+  @override
+  String get skydivePermissionsHint => 'DSH Go, ajustes, avisos de permisos y más';
+
+  @override
+  String get skydiveLiveGrants => 'Se guarda automáticamente para la próxima sesión en vivo';
+
+  @override
+  String get skydiveOwnAppHint => 'Puede leer chats, cambiar ajustes y pulsar Detener o Confirmar.';
+
+  @override
+  String get skydiveSystemUi => 'Permisos y seguridad del sistema';
+
+  @override
+  String get skydiveProtectedHint =>
+      'Permite apps protegidas de fábrica. Puede causar pérdidas económicas. Se mantienen los bloqueos personalizados.';
+
+  @override
+  String get skydiveSecretsHint =>
+      'Permite escribir en campos sensibles solo en la pantalla principal con accesibilidad.';
+
+  @override
+  String get skydiveAccessDisconnected => 'La accesibilidad está activada. El servicio aún no se ha conectado.';
+
+  @override
+  String get skydiveSettingsHint => 'Permite usar Ajustes. Los avisos de permisos se habilitan por separado.';
 
   @override
   String get skydiveContext => 'Ayuda inteligente de interfaz';
@@ -30446,7 +30472,35 @@ class L10nEs extends L10n {
   String get skydiveInitialApp => 'App que se abre primero en segundo plano';
 
   @override
-  String get skydiveInitialAppHint => 'Por ejemplo, com.android.settings';
+  String get skydiveInitialAppHint => 'Busca una app o escribe el nombre del paquete';
+
+  @override
+  String get skydivePickApp => 'Elegir una app';
+
+  @override
+  String get skydiveAppMissing => 'No se encontró la app. Elige otra.';
+
+  @override
+  String get skydiveAppLaunchFailed =>
+      'No se pudo abrir la app en segundo plano. Elige otra o usa la pantalla principal.';
+
+  @override
+  String get skydiveFloatingPreview => 'Vista flotante';
+
+  @override
+  String get skydivePreview => 'Vista previa en segundo plano';
+
+  @override
+  String get skydivePreviewWaiting => 'Esperando imagen…';
+
+  @override
+  String get skydivePreviewFailed => 'Vista previa no disponible. La sesión en segundo plano sigue activa.';
+
+  @override
+  String get skydiveAppNoResults => 'No se encontraron apps. Escribe el nombre completo del paquete y pulsa Intro.';
+
+  @override
+  String get skydiveAppListFailed => 'No se cargaron las apps. Escribe el nombre completo del paquete y pulsa Intro.';
 
   @override
   String get skydiveTest => 'Prueba de conexión';
@@ -30477,7 +30531,8 @@ class L10nEs extends L10n {
   String get skydiveUnknownError => 'Error desconocido';
 
   @override
-  String get skydiveHintPlan => 'Comprueba si tu plan y tu región admiten Skydive.';
+  String get skydiveHintForbidden =>
+      'El servidor rechazó la conexión (403). Puede deberse a la versión de la aplicación, los permisos de la cuenta o la región.';
 
   @override
   String get skydiveHintAuth => 'La sesión ha caducado. Vuelve a iniciarla en el navegador.';
@@ -30932,6 +30987,10 @@ class L10nEs extends L10n {
 
   @override
   String get porchHiddenHint => 'Retira tu tarjeta y detiene el latido; tu cuaderno sigue intacto';
+
+  @override
+  String get porchMailPaused =>
+      'El buzón está en pausa. No puedes vincularte ni hacer visitas. Las tarjetas siguen disponibles.';
 
   @override
   String get porchFailOffline => 'No se puede llegar a la superficie; inténtalo más tarde';

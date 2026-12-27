@@ -30,7 +30,8 @@
 static volatile sig_atomic_t g_child_pid = 0;
 
 static void forward_sig(int sig) {
-    if (g_child_pid > 0) kill(g_child_pid, sig);
+    pid_t p = (pid_t)g_child_pid;
+    if (p > 0) kill(-p, sig);
 }
 
 static int open_pty_pair(int *master_out, int *slave_out) {
@@ -94,6 +95,9 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    /* Probe fd 3 before open_pty_pair() so master_fd cannot alias the control pipe. */
+    int has_ctrl = (fcntl(3, F_GETFD) != -1);
+
     int master_fd = -1, slave_fd = -1;
     if (open_pty_pair(&master_fd, &slave_fd) != 0) {
         perror("open_pty_pair");
@@ -104,6 +108,8 @@ int main(int argc, char **argv) {
     pid_t pid = fork();
     if (pid < 0) {
         perror("fork");
+        close(master_fd);
+        close(slave_fd);
         return 126;
     }
     if (pid == 0) {
@@ -114,7 +120,7 @@ int main(int argc, char **argv) {
         dup2(slave_fd, STDOUT_FILENO);
         dup2(slave_fd, STDERR_FILENO);
         if (slave_fd > 2) close(slave_fd);
-        if (fcntl(3, F_GETFD) != -1) close(3);
+        if (has_ctrl) close(3);
         if (cwd && *cwd) {
             if (chdir(cwd) != 0) { /* 忽略无效目录，保留父进程 cwd */ }
         }
@@ -132,7 +138,6 @@ int main(int argc, char **argv) {
     signal(SIGHUP, forward_sig);
     signal(SIGPIPE, SIG_IGN);
 
-    int has_ctrl = (fcntl(3, F_GETFD) != -1);
     int stdin_open = 1;
     int master_open = 1;
     char ctrl_buf[256];
@@ -156,14 +161,23 @@ int main(int argc, char **argv) {
         if (pr == 0) {
             int st = 0;
             if (waitpid(pid, &st, WNOHANG) == pid) {
-                /* 子进程已退出，尽量抽干 PTY 缓冲再离开 */
-                for (;;) {
+                g_child_pid = 0;
+                /* Switch to non-blocking + zero-timeout poll so descendants holding slave PTY cannot hang exit. */
+                int fl = fcntl(master_fd, F_GETFL, 0);
+                if (fl >= 0) fcntl(master_fd, F_SETFL, fl | O_NONBLOCK);
+                for (int rounds = 0; rounds < 64; rounds++) {
+                    struct pollfd dpfd = { .fd = master_fd, .events = POLLIN };
+                    int dr = poll(&dpfd, 1, 0);
+                    if (dr <= 0 || !(dpfd.revents & POLLIN)) break;
                     ssize_t n = read(master_fd, buf, sizeof(buf));
                     if (n <= 0) break;
                     ssize_t off = 0;
                     while (off < n) {
                         ssize_t w = write(STDOUT_FILENO, buf + off, (size_t)(n - off));
-                        if (w <= 0) break;
+                        if (w <= 0) {
+                            if (w < 0 && errno == EINTR) continue;
+                            break;
+                        }
                         off += w;
                     }
                 }
@@ -209,6 +223,9 @@ int main(int argc, char **argv) {
         }
 
         if (idx_c >= 0 && (pfds[idx_c].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (ctrl_used >= sizeof(ctrl_buf) - 1) {
+                ctrl_used = 0;
+            }
             ssize_t n = read(3, ctrl_buf + ctrl_used, sizeof(ctrl_buf) - 1 - ctrl_used);
             if (n > 0) {
                 ctrl_used += (size_t)n;
@@ -226,7 +243,10 @@ int main(int argc, char **argv) {
                 size_t rem = strlen(line);
                 memmove(ctrl_buf, line, rem);
                 ctrl_used = rem;
-            } else {
+                if (ctrl_used >= sizeof(ctrl_buf) - 1) {
+                    ctrl_used = 0;
+                }
+            } else if (n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN)) {
                 has_ctrl = 0;
             }
         }
@@ -235,5 +255,6 @@ int main(int argc, char **argv) {
     close(master_fd);
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    g_child_pid = 0;
     return WIFEXITED(st) ? WEXITSTATUS(st) : (WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 0);
 }

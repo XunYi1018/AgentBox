@@ -323,7 +323,9 @@ class RuntimeController private constructor(private val app: Context) : DshProce
     }
 
     @Synchronized fun setRootMode(enabled: Boolean) {
-        check(!resetting) { "reset in progress" }
+        if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
+            throw RuntimeNotStoppedException()
+        }
         if (enabled) {
             val missing = RootChrootLaunch.unavailable(app.applicationInfo.nativeLibraryDir)
             check(missing == null) { "Root chroot unavailable: $missing" }
@@ -333,53 +335,81 @@ class RuntimeController private constructor(private val app: Context) : DshProce
     }
 
     @Synchronized fun setHostBridge(enabled: Boolean) {
-        check(!resetting) { "reset in progress" }
+        if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
+            throw RuntimeNotStoppedException()
+        }
         prefs.edit().putBoolean(K_HOST_BRIDGE, enabled).apply()
         emitStatus()
     }
 
     @Synchronized fun setHostExecUid(uid: Int) {
-        check(!resetting) { "reset in progress" }
+        if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
+            throw RuntimeNotStoppedException()
+        }
         val clean = if (uid == 2000) 2000 else 0
         prefs.edit().putInt(K_HOST_EXEC_UID, clean).apply()
         emitStatus()
     }
 
     fun exportContainer(destPath: String?, sanitize: Boolean = false, onDone: (Map<String, Any?>?, Throwable?) -> Unit) {
+        val prevPhase: Phase
+        synchronized(this) {
+            if (safShare.state.runtimeBlocked) return onDone(null, RootMaintenanceActiveException())
+            if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
+                return onDone(null, RuntimeNotStoppedException())
+            }
+            prevPhase = phase
+            setPhase(Phase.INSTALLING)
+        }
         worker.execute {
             try {
-                synchronized(this) {
-                    if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
-                        throw RuntimeNotStoppedException()
-                    }
+                if (installer.rootfs.exists() &&
+                    !DshProcess(app, manifest, installer.rootfs, this).killStrays()) {
+                    throw RuntimeNotStoppedException()
                 }
-                val result = ContainerArchiveManager.exportToFile(app, installer.rootfs, destPath, sanitize = sanitize) { log(it, "system") }
+                val result = safShare.withRootMutation {
+                    ContainerArchiveManager.exportToFile(app, installer.rootfs, destPath, sanitize = sanitize) { log(it, "system") }
+                }
+                synchronized(this) {
+                    if (phase == Phase.INSTALLING) setPhase(prevPhase)
+                }
                 main.post { onDone(result, null) }
             } catch (e: Throwable) {
+                synchronized(this) {
+                    if (phase == Phase.INSTALLING) setPhase(prevPhase)
+                }
                 main.post { onDone(null, e) }
             }
         }
     }
 
     fun importRootfs(source: String, onDone: (Map<String, Any?>?, Throwable?) -> Unit) {
+        synchronized(this) {
+            if (safShare.state.runtimeBlocked) return onDone(null, RootMaintenanceActiveException())
+            if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
+                return onDone(null, RuntimeNotStoppedException())
+            }
+            setPhase(Phase.INSTALLING)
+        }
         worker.execute {
             try {
-                synchronized(this) {
-                    if (process != null || phase in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) || resetting) {
-                        throw RuntimeNotStoppedException()
-                    }
-                    setPhase(Phase.INSTALLING)
+                if (installer.rootfs.exists() &&
+                    !DshProcess(app, manifest, installer.rootfs, this).killStrays()) {
+                    throw RuntimeNotStoppedException()
                 }
-                val result = ContainerArchiveManager.importFromPathOrUri(app, installer, manifest, source) { log(it, "system") }
+                val result = safShare.withRootMutation {
+                    ContainerArchiveManager.importFromPathOrUri(app, installer, manifest, source) { log(it, "system") }
+                }
                 synchronized(this) {
                     error = null
                     setPhase(Phase.INSTALLED)
                 }
                 main.post { onDone(result, null) }
             } catch (e: Throwable) {
+                val current = runCatching { installer.isCurrent() }.getOrDefault(false)
                 synchronized(this) {
                     error = "import failed: ${e.message}"
-                    setPhase(if (installer.isCurrent()) Phase.INSTALLED else Phase.ERROR)
+                    setPhase(if (current) Phase.INSTALLED else Phase.ERROR)
                 }
                 main.post { onDone(null, e) }
             }

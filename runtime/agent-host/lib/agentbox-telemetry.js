@@ -8,7 +8,8 @@
 //    - 用量与缓存：被动读取 `agy acp` 官方回报的 `usage_update._meta.antigravity.turnUsage` 与 `session/prompt` 响应 `usage`。
 // 2. DSH (`acp:dsh`) 与 Pi (`acp:pi`) 的精确缓存与速率补齐均通过只读解析其官方落盘会话文件实现，零修改原包、兼容自由升级。
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -20,12 +21,18 @@ const LEDGER_FILE = 'agentbox-usage-ledger.json';
 const MAX_DAILY_BUCKETS = 90;
 const MAX_PLAUSIBLE_DELTA_TPS = 600; // 云端大模型合理流式解码速率上限；超出说明 delta 仅捕获了多步回合中的极短片段
 const AGY_QUOTA_TTL_MS = 45_000;
+const MAX_DSH_ZSTD_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
 
 function writeFileAtomicSync(filePath, content, { mode = 0o600 } = {}) {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, content, { encoding: 'utf8', mode });
-  renameSync(tmp, filePath);
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, content, { encoding: 'utf8', mode });
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
 }
 
 function asObj(value) {
@@ -429,10 +436,8 @@ export function resolveEffectiveDecodingMs({
  * 多语种（CJK + Latin/代码）校准 Token 估算：仅在 Agent 未上报精确 `outputTokens` 时作为诚实回退，
  * 并显式标记 `estimated: true`。
  */
-export function estimateTextTokens(text) {
-  if (typeof text !== 'string' || text.length === 0) return 0;
-  let cjk = 0;
-  let other = 0;
+function countTextChars(text, counts) {
+  if (typeof text !== 'string' || text.length === 0) return;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
     if (
@@ -442,12 +447,22 @@ export function estimateTextTokens(text) {
       (code >= 0xac00 && code <= 0xd7af) ||
       (code >= 0xff00 && code <= 0xffef)
     ) {
-      cjk += 1;
+      counts.cjkChars += 1;
     } else {
-      other += 1;
+      counts.otherChars += 1;
     }
   }
-  return Math.max(1, Math.round(cjk * 0.65 + other * 0.27));
+}
+
+function tokensFromCharCounts(cjkChars, otherChars) {
+  if (cjkChars <= 0 && otherChars <= 0) return 0;
+  return Math.max(1, Math.round(cjkChars * 0.65 + otherChars * 0.27));
+}
+
+export function estimateTextTokens(text) {
+  const counts = { cjkChars: 0, otherChars: 0 };
+  countTextChars(text, counts);
+  return tokensFromCharCounts(counts.cjkChars, counts.otherChars);
 }
 
 // ── 3.5 DSH / Pi 只读落盘会话遥测补全（零侵入原包，恢复完整缓存与真实速率）───
@@ -536,11 +551,30 @@ function dshStreamDecodingMs(stream) {
   return minT < Infinity && maxT >= minT ? Math.round(maxT - minT) : 0;
 }
 
+function decompressZstdFramesBounded(buffer, maxBytes = MAX_DSH_ZSTD_DECOMPRESSED_BYTES) {
+  const parts = [];
+  let offset = 0;
+  let totalOut = 0;
+  while (offset < buffer.length) {
+    const remaining = maxBytes - totalOut;
+    if (remaining <= 0) throw new Error('zstd decompressed output exceeded cap');
+    const slice = offset === 0 ? buffer : buffer.subarray(offset);
+    // Node 22 stops after the first zstd frame; engine.bytesWritten gives the exact frame length.
+    const { buffer: out, engine } = zstdDecompressSync(slice, { info: true, maxOutputLength: remaining });
+    const consumed = engine?.bytesWritten ?? 0;
+    if (consumed <= 0) throw new Error('zstd frame made no progress');
+    totalOut += out.length;
+    parts.push(out);
+    offset += consumed;
+  }
+  return Buffer.concat(parts, totalOut);
+}
+
 function parseDshZstdEvents(filePath) {
   try {
     const raw = readFileSync(filePath);
     if (!raw || raw.length === 0) return [];
-    const text = zstdDecompressSync(raw).toString('utf8');
+    const text = decompressZstdFramesBounded(raw).toString('utf8');
     const out = [];
     for (const line of text.split('\n')) {
       if (!line || !line.includes('"assistant/message"')) continue;
@@ -1457,7 +1491,8 @@ export class AgentBoxUsageLedger {
         steps: 0,
         toolCalls: 0,
         editedFiles: new Set(),
-        streamedText: '',
+        cjkChars: 0,
+        otherChars: 0,
         turnUsageInput: 0,
         turnUsageOutput: 0,
         turnUsageCacheRead: 0,
@@ -1495,7 +1530,8 @@ export class AgentBoxUsageLedger {
           st.steps = 0;
           st.toolCalls = 0;
           st.editedFiles.clear();
-          st.streamedText = '';
+          st.cjkChars = 0;
+          st.otherChars = 0;
           st.turnUsageInput = 0;
           st.turnUsageOutput = 0;
           st.turnUsageCacheRead = 0;
@@ -1516,7 +1552,7 @@ export class AgentBoxUsageLedger {
             st.attemptLastToken.set(aid, nowMs);
             if (!st.firstToken) st.firstToken = nowMs;
             st.lastToken = nowMs;
-            if (typeof event.delta?.text === 'string') st.streamedText += event.delta.text;
+            if (typeof event.delta?.text === 'string') countTextChars(event.delta.text, st);
           }
           break;
         }
@@ -1628,10 +1664,13 @@ export class AgentBoxUsageLedger {
           }
 
           let estimated = !exact;
-          if (output === 0 && st.streamedText.length > 0) {
-            output = estimateTextTokens(st.streamedText);
+          const totalStreamedChars = st.cjkChars + st.otherChars;
+          if (output === 0 && totalStreamedChars > 0) {
+            output = tokensFromCharCounts(st.cjkChars, st.otherChars);
             estimated = true;
           }
+          st.cjkChars = 0;
+          st.otherChars = 0;
           if (input === 0 && st.lastContextUsed > 0) {
             const delta = st.lastContextUsed - st.prevContextUsed;
             input = delta > 0 ? Math.max(0, delta - output) : st.lastContextUsed;

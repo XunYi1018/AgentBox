@@ -66,6 +66,23 @@ String updaterUserAgent({String? version, int? build, String? abi}) {
 
 /// The real thing, on `dart:io`.
 class IoUpdateHttp implements UpdateHttp {
+  static const _maxRedirects = 5;
+
+  static bool _isRedirect(int status) =>
+      status == HttpStatus.movedPermanently ||
+      status == HttpStatus.found ||
+      status == HttpStatus.seeOther ||
+      status == HttpStatus.temporaryRedirect ||
+      status == HttpStatus.permanentRedirect;
+
+  static bool _sameOrigin(Uri a, Uri b) =>
+      a.scheme == b.scheme && a.host.toLowerCase() == b.host.toLowerCase() && a.port == b.port;
+
+  static bool _isSensitiveHeader(String name) {
+    final lower = name.toLowerCase();
+    return lower == 'authorization' || lower == 'proxy-authorization' || lower == 'cookie';
+  }
+
   @override
   Future<UpdateHttpResponse> get(
     Uri url, {
@@ -78,27 +95,58 @@ class IoUpdateHttp implements UpdateHttp {
       ..idleTimeout = const Duration(seconds: 5)
       ..userAgent = updaterAgent;
     try {
-      final request = await client.getUrl(url).timeout(timeout);
-      headers.forEach(request.headers.set);
-      final response = await request.close().timeout(
-        timeout,
-        onTimeout: () {
-          request.abort();
-          throw TimeoutException('Update response headers timed out', timeout);
-        },
-      );
-      final names = <String, String>{};
-      response.headers.forEach((name, values) => names[name.toLowerCase()] = values.join(', '));
-      // Stop reuse; the final response body still owns its active connection.
-      client.close();
-      return UpdateHttpResponse(
-        status: response.statusCode,
-        headers: names,
-        contentLength: response.contentLength >= 0 ? response.contentLength : null,
-        body: response,
-      );
+      var current = url;
+      final currentHeaders = Map<String, String>.of(headers);
+      for (var hops = 0; ; hops++) {
+        final request = await client.getUrl(current).timeout(timeout);
+        request.followRedirects = false;
+        currentHeaders.forEach(request.headers.set);
+        final response = await request.close().timeout(
+          timeout,
+          onTimeout: () {
+            request.abort();
+            throw TimeoutException('Update response headers timed out', timeout);
+          },
+        );
+        final names = <String, String>{};
+        response.headers.forEach((name, values) => names[name.toLowerCase()] = values.join(', '));
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        if (_isRedirect(response.statusCode) && location != null && location.isNotEmpty) {
+          if (hops >= _maxRedirects) {
+            unawaited(response.listen(null, cancelOnError: true).cancel().catchError((Object _) {}));
+            throw HttpException('Too many redirects', uri: current);
+          }
+          final next = current.resolve(location);
+          if (next.scheme != 'https' && next.scheme != 'http') {
+            unawaited(response.listen(null, cancelOnError: true).cancel().catchError((Object _) {}));
+            throw HttpException('Unsupported redirect scheme: ${next.scheme}', uri: next);
+          }
+          if (current.scheme == 'https' && next.scheme != 'https') {
+            unawaited(response.listen(null, cancelOnError: true).cancel().catchError((Object _) {}));
+            throw HttpException('Refused HTTPS to HTTP redirect downgrade', uri: next);
+          }
+          final drain = response.listen(null, cancelOnError: true);
+          await drain
+              .asFuture<void>()
+              .timeout(const Duration(seconds: 2), onTimeout: () => drain.cancel())
+              .catchError((Object _) {});
+          if (!_sameOrigin(current, next)) {
+            currentHeaders.removeWhere((k, _) => _isSensitiveHeader(k));
+          }
+          current = next;
+          continue;
+        }
+        // Stop reuse; the final response body still owns its active connection.
+        client.close();
+        return UpdateHttpResponse(
+          status: response.statusCode,
+          headers: names,
+          contentLength: response.contentLength >= 0 ? response.contentLength : null,
+          body: response,
+        );
+      }
     } catch (_) {
-      // Includes hidden redirect requests and a getUrl still connecting.
+      // Includes redirect requests and a getUrl still connecting.
       client.close(force: true);
       rethrow;
     }

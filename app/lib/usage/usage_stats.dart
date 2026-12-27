@@ -94,6 +94,8 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   static const closedDayKey = 'usage_stats_closed_day';
   static const v4NoticeKey = 'usage_stats_v4_noticed';
   static const v4LedgerKey = 'usage_stats_v4_ledger';
+  static const v4FailedKey = 'usage_stats_v4_failed_at';
+  static const v4ClosedKey = 'usage_stats_v4_closed_day';
 
   /// After a send failed, the next one waits at least this long.
   static const retryGap = Duration(minutes: 10);
@@ -158,6 +160,8 @@ class UsageStatsController extends Notifier<UsageStatsState> {
       // The v4 daily activity survives the switch: only its other rows are off.
       _v4 = UsageV4Ledger.decode(prefs.getString(v4LedgerKey));
       _v4Saved = _v4.encode();
+      _v4Failed = time(v4FailedKey);
+      _v4ClosedDay = prefs.getString(v4ClosedKey);
       if (enabled) {
         _ledger = UsageLedger.decode(prefs.getString(daysKey));
         _iid = prefs.getString(iidKey);
@@ -455,7 +459,7 @@ class UsageStatsController extends Notifier<UsageStatsState> {
       await prefs.setBool(enabledKey, enabled);
       await prefs.setBool(noticedKey, true);
       if (!enabled) {
-        for (final key in [daysKey, iidKey, iidSinceKey, failedAtKey, closedDayKey]) {
+        for (final key in [daysKey, iidKey, iidSinceKey, failedAtKey, closedDayKey, v4FailedKey, v4ClosedKey]) {
           await prefs.remove(key);
         }
         if (daily != null) await prefs.setString(v4LedgerKey, daily);

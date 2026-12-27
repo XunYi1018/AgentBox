@@ -1,15 +1,18 @@
 // AgentBox 非破坏性配置迁移守卫 & CLI 策略持久化
 // 保障 App 升级、上游 dsh-Go 新特性合入或数据结构演进时，自动备份并在原地平滑迁移，绝不丢失用户数据。
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 export const AGENTBOX_SCHEMA_VERSION = 3;
 
 const PROTECTED_FILES = [
-  ['agents', 'mcp-servers.json'],
-  ['agents', 'mcp-builtin-overrides.json'],
-  ['agents', 'skills-meta.json'],
+  ['mcp-servers.json'],
+  ['mcp-builtin-overrides.json'],
+  ['skills-state.json'],
+  ['agentbox-context-prefs.json'],
+  ['workspaces.json'],
   ['session-settings.json'],
   ['cli-policy.json'],
   ['agentbox-schema.json'],
@@ -24,10 +27,15 @@ async function readJsonSafe(filePath, fallback) {
 }
 
 async function writeJsonAtomic(filePath, data, { mode = 0o600 } = {}) {
-  await mkdir(join(filePath, '..'), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode });
-  await rename(tmp, filePath);
+  await mkdir(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode });
+    await rename(tmp, filePath);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 export function cliPolicyPath(dataRoot) {
@@ -73,8 +81,12 @@ async function createPreMigrationBackup(dataRoot, fromVersion, toVersion) {
     const src = join(dataRoot, ...rel);
     if (!existsSync(src)) continue;
     const dst = join(dir, ...rel);
-    await mkdir(join(dst, '..'), { recursive: true });
+    await mkdir(backupRoot, { recursive: true, mode: 0o700 });
+    await chmod(backupRoot, 0o700);
+    await mkdir(dirname(dst), { recursive: true, mode: 0o700 });
+    await chmod(dir, 0o700);
     await copyFile(src, dst);
+    await chmod(dst, 0o600);
     copied += 1;
   }
   if (copied > 0) {
@@ -114,11 +126,11 @@ export async function runAgentBoxMigrations(dataRoot, { appVersion = 'unknown', 
   const prevVersion = typeof state?.schemaVersion === 'number' ? state.schemaVersion : 0;
 
   if (prevVersion < AGENTBOX_SCHEMA_VERSION) {
-    const backedUp = prevVersion > 0
-      ? await createPreMigrationBackup(dataRoot, prevVersion, AGENTBOX_SCHEMA_VERSION).catch(() => 0)
-      : 0;
+    // Back up existing protected files even when schemaVersion is absent (prevVersion === 0).
+    const backedUp = await createPreMigrationBackup(dataRoot, prevVersion, AGENTBOX_SCHEMA_VERSION).catch(() => 0);
     if (prevVersion < 3) {
-      await migrateLegacySessionSettings(dataRoot, logger).catch(() => {});
+      // Do not swallow migration errors: schemaVersion must only advance after migrations succeed.
+      await migrateLegacySessionSettings(dataRoot, logger);
     }
     const history = Array.isArray(state?.history) ? state.history.slice(-19) : [];
     history.push({

@@ -30056,7 +30056,32 @@ class L10nEn extends L10n {
   String get skydiveSettings => 'Allow actions in Settings';
 
   @override
-  String get skydiveSettingsHint => 'Settings only. Financial and security screens stay protected.';
+  String get skydivePermissions => 'Control permissions';
+
+  @override
+  String get skydivePermissionsHint => 'DSH Go, system settings, permission prompts and more';
+
+  @override
+  String get skydiveLiveGrants => 'Saved automatically for the next live session';
+
+  @override
+  String get skydiveOwnAppHint => 'Can read chats, change settings and tap Stop or Confirm.';
+
+  @override
+  String get skydiveSystemUi => 'System permissions and security';
+
+  @override
+  String get skydiveProtectedHint =>
+      'Allows apps on the built-in protected list. Financial loss is possible. Custom blocks still apply.';
+
+  @override
+  String get skydiveSecretsHint => 'Allows typing into sensitive fields in main-screen accessibility mode only.';
+
+  @override
+  String get skydiveAccessDisconnected => 'Accessibility is on. The service hasn’t connected yet.';
+
+  @override
+  String get skydiveSettingsHint => 'Allow access to Settings. Permission prompts have a separate switch.';
 
   @override
   String get skydiveContext => 'Smart UI assistance';
@@ -30069,7 +30094,35 @@ class L10nEn extends L10n {
   String get skydiveInitialApp => 'Opens first on the background screen';
 
   @override
-  String get skydiveInitialAppHint => 'Example: com.android.settings';
+  String get skydiveInitialAppHint => 'Search apps or enter a package name';
+
+  @override
+  String get skydivePickApp => 'Choose an app';
+
+  @override
+  String get skydiveAppMissing => 'App not found. Choose another app.';
+
+  @override
+  String get skydiveAppLaunchFailed =>
+      'Could not open the app on the background screen. Choose another app or use the main screen.';
+
+  @override
+  String get skydiveFloatingPreview => 'Floating preview';
+
+  @override
+  String get skydivePreview => 'Background screen preview';
+
+  @override
+  String get skydivePreviewWaiting => 'Waiting for video…';
+
+  @override
+  String get skydivePreviewFailed => 'Preview unavailable. The background session is still running.';
+
+  @override
+  String get skydiveAppNoResults => 'No apps found. Enter the full package name and press Enter.';
+
+  @override
+  String get skydiveAppListFailed => 'Could not load apps. Enter the full package name and press Enter.';
 
   @override
   String get skydiveTest => 'Connection test';
@@ -30100,7 +30153,8 @@ class L10nEn extends L10n {
   String get skydiveUnknownError => 'Unknown error';
 
   @override
-  String get skydiveHintPlan => 'Check whether your plan and region support Skydive.';
+  String get skydiveHintForbidden =>
+      'The server denied the connection (403). This may be related to your app version, account permissions, or region.';
 
   @override
   String get skydiveHintAuth => 'Your session expired. Sign in again in a browser.';
@@ -30554,6 +30608,9 @@ class L10nEn extends L10n {
 
   @override
   String get porchHiddenHint => 'Takes down your card and stops the heartbeat; your journal stays';
+
+  @override
+  String get porchMailPaused => 'Mailbox service is paused. Pairing and visits are unavailable. Cards still work.';
 
   @override
   String get porchFailOffline => 'Can\'t reach the surface — try again later';

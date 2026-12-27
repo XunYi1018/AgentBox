@@ -3,17 +3,31 @@
 // 全量兼容 Antigravity (acp:agy)、MiniMax Code (acp:mcode)、DeepSeek Harness (acp:dsh)、
 // Pi Agent (acp:pi)、Claude Code、Codex 以及各 Agent 内置/插件附带的 Skills 与 MCP。
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { queryAgentQuota, queryAgyQuota, queryUsageStats, resetUsageStats } from './agentbox-telemetry.js';
 
 const execFileAsync = promisify(execFile);
 const MCODE_MARKET_TTL_MS = 6 * 60 * 60 * 1000;
+const AGY_PLUGIN_LIST_TTL_MS = 15_000;
 let mcodeMarketMemCache = null; // { updatedAt, installed, available }
 let mcodeMarketInFlight = null;
+let agyPluginListCache = null; // { at, home, list }
+
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const hasOwnKey = (obj, key) => obj != null && typeof obj === 'object' && !UNSAFE_KEYS.has(key) && Object.hasOwn(obj, key);
+
+function assertSafeCliArg(value, label) {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed || trimmed.startsWith('-') || trimmed.includes('\0')) {
+    throw new Error(`invalid ${label}`);
+  }
+  return trimmed;
+}
 
 async function openSqliteSafe(dbPath, { readOnly = true } = {}) {
   if (!existsSync(dbPath)) return null;
@@ -94,11 +108,16 @@ async function readJsonSafe(filePath, fallback) {
   }
 }
 
-async function writeJsonAtomic(filePath, data, { mode } = {}) {
-  await mkdir(resolve(filePath, '..'), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', ...(mode ? { mode } : {}) });
-  await rename(tmp, filePath);
+async function writeJsonAtomic(filePath, data, { mode = 0o600 } = {}) {
+  await mkdir(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode });
+    await rename(tmp, filePath);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 function safePluginDirName(raw) {
@@ -148,9 +167,10 @@ async function commandAvailable(bin, env) {
 // 1. 多 Agent 插件 / 扩展管理 (Antigravity / MiniMax Code / DSH / Pi Agent)
 // ============================================================================
 
-async function listAgyPlugins(env) {
+async function listAgyPlugins(env, { forceRefresh = false } = {}) {
+  const currentHome = home();
   const installed = await commandAvailable('agy', env);
-  const configPath = join(home(), '.gemini', 'config', 'config.json');
+  const configPath = join(currentHome, '.gemini', 'config', 'config.json');
   const config = await readJsonSafe(configPath, {});
   const configPlugins = config?.plugins && typeof config.plugins === 'object' ? config.plugins : {};
   const byId = new Map();
@@ -176,7 +196,9 @@ async function listAgyPlugins(env) {
       const full = join(baseDir, ent.name);
       const meta = await readAgyPluginMeta(full);
       const id = String(meta?.name || ent.name);
-      const cfgEntry = configPlugins[id] ?? configPlugins[ent.name];
+      const cfgEntry = hasOwnKey(configPlugins, id)
+        ? configPlugins[id]
+        : (hasOwnKey(configPlugins, ent.name) ? configPlugins[ent.name] : undefined);
       const enabled = typeof cfgEntry?.enabled === 'boolean'
         ? cfgEntry.enabled
         : meta?.disabled !== true;
@@ -196,36 +218,46 @@ async function listAgyPlugins(env) {
     }
   }
 
-  await scanAgyPluginDir(join(home(), '.gemini', 'antigravity-cli', 'builtin', 'plugins'), 'builtin', false);
-  await scanAgyPluginDir(join(home(), '.gemini', 'config', 'plugins'), 'user', true);
-  await scanAgyPluginDir(join(home(), '.gemini', 'antigravity', 'plugins'), 'user', true);
+  await scanAgyPluginDir(join(currentHome, '.gemini', 'antigravity-cli', 'builtin', 'plugins'), 'builtin', false);
+  await scanAgyPluginDir(join(currentHome, '.gemini', 'config', 'plugins'), 'user', true);
+  await scanAgyPluginDir(join(currentHome, '.gemini', 'antigravity', 'plugins'), 'user', true);
 
   if (installed) {
-    const res = await runCli('agy', ['plugin', 'list', '--json'], { env, timeout: 12_000 });
-    if (res.ok && res.stdout.trim()) {
-      try {
-        const list = JSON.parse(res.stdout);
-        if (Array.isArray(list)) {
-          for (const item of list) {
-            const id = String(item?.id || item?.name || '').trim();
-            if (!id) continue;
-            const prev = byId.get(id);
-            byId.set(id, {
-              id,
-              packageName: id,
-              name: item?.displayName || item?.name || prev?.name || id,
-              version: typeof item?.version === 'string' ? item.version : (prev?.version ?? ''),
-              description: typeof item?.description === 'string' ? item.description : (prev?.description ?? ''),
-              source: item?.source || prev?.source || 'marketplace',
-              installed: true,
-              enabled: typeof item?.enabled === 'boolean' ? item.enabled : (prev?.enabled ?? true),
-              toggleable: true,
-              removable: prev ? prev.removable : item?.builtin !== true,
-              kind: 'agy-plugin',
-            });
+    const now = Date.now();
+    let list = null;
+    if (!forceRefresh && agyPluginListCache && agyPluginListCache.home === currentHome && (now - agyPluginListCache.at) < AGY_PLUGIN_LIST_TTL_MS) {
+      list = agyPluginListCache.list;
+    } else {
+      const res = await runCli('agy', ['plugin', 'list', '--json'], { env, timeout: 12_000 });
+      if (res.ok && res.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(res.stdout);
+          if (Array.isArray(parsed)) {
+            list = parsed;
+            agyPluginListCache = { at: now, home: currentHome, list };
           }
-        }
-      } catch {}
+        } catch {}
+      }
+    }
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        const id = String(item?.id || item?.name || '').trim();
+        if (!id) continue;
+        const prev = byId.get(id);
+        byId.set(id, {
+          id,
+          packageName: id,
+          name: item?.displayName || item?.name || prev?.name || id,
+          version: typeof item?.version === 'string' ? item.version : (prev?.version ?? ''),
+          description: typeof item?.description === 'string' ? item.description : (prev?.description ?? ''),
+          source: item?.source || prev?.source || 'marketplace',
+          installed: true,
+          enabled: typeof item?.enabled === 'boolean' ? item.enabled : (prev?.enabled ?? true),
+          toggleable: true,
+          removable: prev ? prev.removable : item?.builtin !== true,
+          kind: 'agy-plugin',
+        });
+      }
     }
   }
 
@@ -285,7 +317,7 @@ async function listDshPlugins(env) {
   const disabledMap = await readJsonSafe(disabledProfilePath, {});
   const deps = acpPkg?.dependencies && typeof acpPkg.dependencies === 'object' ? acpPkg.dependencies : {};
   for (const [pkgName, verSpec] of Object.entries(deps)) {
-    if (!pkgName || byId.has(pkgName)) continue;
+    if (!pkgName || UNSAFE_KEYS.has(pkgName) || byId.has(pkgName)) continue;
     const modPkg = await readJsonSafe(join(acpProfileDir, 'node_modules', pkgName, 'package.json'), null);
     byId.set(pkgName, {
       id: pkgName,
@@ -302,7 +334,7 @@ async function listDshPlugins(env) {
     });
   }
   for (const [pkgName, info] of Object.entries(disabledMap && typeof disabledMap === 'object' ? disabledMap : {})) {
-    if (!pkgName || byId.has(pkgName)) continue;
+    if (!pkgName || UNSAFE_KEYS.has(pkgName) || byId.has(pkgName)) continue;
     byId.set(pkgName, {
       id: pkgName,
       packageName: pkgName,
@@ -414,7 +446,10 @@ async function setMcodeOfficialEnabledInSqlite(shortName, enabled) {
   const dbPath = join(home(), '.minimax', 'v2', 'sqlite', 'runtime-state.sqlite');
   const db = await openSqliteSafe(dbPath, { readOnly: false });
   if (!db) return false;
+  let inTx = false;
   try {
+    db.exec('BEGIN IMMEDIATE;');
+    inTx = true;
     const rows = db.prepare(
       'SELECT principal_id, deployment, state_json FROM local_runtime_plugin_official_state',
     ).all();
@@ -439,8 +474,13 @@ async function setMcodeOfficialEnabledInSqlite(shortName, enabled) {
         upd.run(JSON.stringify(state), now, row.principal_id, row.deployment);
       }
     }
+    db.exec('COMMIT;');
+    inTx = false;
     return changed;
   } catch {
+    if (inTx) {
+      try { db.exec('ROLLBACK;'); } catch {}
+    }
     return false;
   } finally {
     try { db.close(); } catch {}
@@ -805,22 +845,24 @@ async function listPiExtensions(env) {
 
 async function togglePlugin({ agent, id, enabled, env, dataRoot }) {
   const target = normalizeAgentId(agent);
-  if (!id || typeof id !== 'string') throw new Error('plugin id is required');
+  const trimmedId = assertSafeCliArg(id, 'plugin id');
+  if (UNSAFE_KEYS.has(trimmedId)) throw new Error('invalid plugin id');
 
   if (target === 'acp:agy') {
     // 严格仅走官方 `agy plugin enable/disable`，不私自篡改 ~/.gemini/config/config.json。
     const action = enabled ? 'enable' : 'disable';
-    const r = await runCli('agy', ['plugin', action, id], { env, timeout: 30_000 });
+    const r = await runCli('agy', ['plugin', action, trimmedId], { env, timeout: 30_000 });
     if (!r.ok) {
-      throw new Error((r.stderr || r.stdout || `agy plugin ${action} ${id} failed`).trim());
+      throw new Error((r.stderr || r.stdout || `agy plugin ${action} ${trimmedId} failed`).trim());
     }
-    return listAgyPlugins(env);
+    agyPluginListCache = null;
+    return listAgyPlugins(env, { forceRefresh: true });
   }
 
   if (target === 'acp:mcode') {
     const action = enabled ? 'enable' : 'disable';
-    const shortName = id.split('@')[0];
-    const r = await runCli('mcode', ['plugin', action, id], { env, timeout: 60_000 });
+    const shortName = trimmedId.split('@')[0];
+    const r = await runCli('mcode', ['plugin', action, trimmedId], { env, timeout: 60_000 });
     const sqliteUpdated = await setMcodeOfficialEnabledInSqlite(shortName, enabled);
     if (!r.ok && !sqliteUpdated) {
       throw new Error((r.stderr || r.stdout || `mcode plugin ${action} failed`).trim());
@@ -830,9 +872,9 @@ async function togglePlugin({ agent, id, enabled, env, dataRoot }) {
 
   if (target === 'acp:pi') {
     const piDir = join(home(), '.pi', 'agent');
-    if (id.startsWith('local-ext:')) {
-      const name = id.slice('local-ext:'.length);
-      if (!name || name.includes('/') || name.includes('\\') || name === '..') throw new Error('invalid extension name');
+    if (trimmedId.startsWith('local-ext:')) {
+      const name = safePluginDirName(trimmedId.slice('local-ext:'.length));
+      if (!name) throw new Error('invalid extension name');
       const activePath = join(piDir, 'extensions', name);
       const disabledPath = join(piDir, 'extensions-disabled', name);
       if (enabled && existsSync(disabledPath)) {
@@ -851,13 +893,13 @@ async function togglePlugin({ agent, id, enabled, env, dataRoot }) {
     const disabled = Array.isArray(await readJsonSafe(disabledPath, [])) ? await readJsonSafe(disabledPath, []) : [];
 
     if (enabled) {
-      const idx = disabled.findIndex(e => piPkgSpec(e) === id);
-      const restored = idx >= 0 ? disabled.splice(idx, 1)[0] : id;
-      if (!packages.some(e => piPkgSpec(e) === id)) packages.push(restored);
+      const idx = disabled.findIndex(e => piPkgSpec(e) === trimmedId);
+      const restored = idx >= 0 ? disabled.splice(idx, 1)[0] : trimmedId;
+      if (!packages.some(e => piPkgSpec(e) === trimmedId)) packages.push(restored);
     } else {
-      const idx = packages.findIndex(e => piPkgSpec(e) === id);
-      const removed = idx >= 0 ? packages.splice(idx, 1)[0] : id;
-      if (!disabled.some(e => piPkgSpec(e) === id)) disabled.push(removed);
+      const idx = packages.findIndex(e => piPkgSpec(e) === trimmedId);
+      const removed = idx >= 0 ? packages.splice(idx, 1)[0] : trimmedId;
+      if (!disabled.some(e => piPkgSpec(e) === trimmedId)) disabled.push(removed);
     }
     settings.packages = packages;
     await writeJsonAtomic(settingsPath, settings);
@@ -867,7 +909,7 @@ async function togglePlugin({ agent, id, enabled, env, dataRoot }) {
 
   // DSH: 支持本地目录插件原子切换与 acp profile npm 依赖启停
   const baseDir = join(home(), '.dsh');
-  const safeLocalId = safePluginDirName(id);
+  const safeLocalId = safePluginDirName(trimmedId);
   const activePath = safeLocalId ? join(baseDir, 'plugins', safeLocalId) : null;
   const disabledPath = safeLocalId ? join(baseDir, 'plugins-disabled', safeLocalId) : null;
   if (enabled && disabledPath && existsSync(disabledPath)) {
@@ -882,21 +924,21 @@ async function togglePlugin({ agent, id, enabled, env, dataRoot }) {
     const disabledProfilePath = join(acpProfileDir, 'agentbox-disabled-plugins.json');
     const acpPkg = await readJsonSafe(acpPkgPath, null);
     const disabledMap = await readJsonSafe(disabledProfilePath, {});
-    if (enabled && disabledMap[id]) {
-      const info = disabledMap[id];
-      const spec = info?.version ? `${id}@${info.version}` : id;
+    if (enabled && hasOwnKey(disabledMap, trimmedId)) {
+      const info = disabledMap[trimmedId];
+      const spec = info?.version ? `${trimmedId}@${info.version}` : trimmedId;
       const r = await runCli('dsh', ['plugin', '--profile', 'acp', 'add', spec], { env, timeout: 120_000 });
       if (!r.ok) throw new Error((r.stderr || r.stdout || 'dsh plugin enable failed').trim());
-      delete disabledMap[id];
+      delete disabledMap[trimmedId];
       await writeJsonAtomic(disabledProfilePath, disabledMap);
-    } else if (!enabled && acpPkg?.dependencies?.[id]) {
-      const modPkg = await readJsonSafe(join(acpProfileDir, 'node_modules', id, 'package.json'), null);
-      disabledMap[id] = {
-        name: modPkg?.displayName || modPkg?.name || id,
-        version: modPkg?.version || String(acpPkg.dependencies[id] ?? ''),
+    } else if (!enabled && hasOwnKey(acpPkg?.dependencies, trimmedId)) {
+      const modPkg = await readJsonSafe(join(acpProfileDir, 'node_modules', trimmedId, 'package.json'), null);
+      disabledMap[trimmedId] = {
+        name: modPkg?.displayName || modPkg?.name || trimmedId,
+        version: modPkg?.version || String(acpPkg.dependencies[trimmedId] ?? ''),
         description: modPkg?.description || '',
       };
-      const r = await runCli('dsh', ['plugin', '--profile', 'acp', 'remove', id], { env, timeout: 90_000 });
+      const r = await runCli('dsh', ['plugin', '--profile', 'acp', 'remove', trimmedId], { env, timeout: 90_000 });
       if (!r.ok) throw new Error((r.stderr || r.stdout || 'dsh plugin disable failed').trim());
       await writeJsonAtomic(disabledProfilePath, disabledMap);
     }
@@ -906,13 +948,13 @@ async function togglePlugin({ agent, id, enabled, env, dataRoot }) {
 
 async function installPlugin({ agent, spec, env, dataRoot }) {
   const target = normalizeAgentId(agent);
-  const trimmed = String(spec ?? '').trim();
-  if (!trimmed) throw new Error('plugin spec is required');
+  const trimmed = assertSafeCliArg(spec, 'plugin spec');
 
   if (target === 'acp:agy') {
     const r = await runCli('agy', ['plugin', 'install', trimmed], { env, timeout: 180_000 });
     if (!r.ok) throw new Error((r.stderr || r.stdout || 'agy plugin install failed').trim());
-    return { ...(await listAgyPlugins(env)), output: (r.stdout || r.stderr).trim() };
+    agyPluginListCache = null;
+    return { ...(await listAgyPlugins(env, { forceRefresh: true })), output: (r.stdout || r.stderr).trim() };
   }
 
   if (target === 'acp:mcode') {
@@ -936,14 +978,15 @@ async function installPlugin({ agent, spec, env, dataRoot }) {
 
 async function removePlugin({ agent, id, env, dataRoot }) {
   const target = normalizeAgentId(agent);
-  const trimmed = String(id ?? '').trim();
-  if (!trimmed) throw new Error('plugin id is required');
+  const trimmed = assertSafeCliArg(id, 'plugin id');
+  if (UNSAFE_KEYS.has(trimmed)) throw new Error('invalid plugin id');
 
   if (target === 'acp:agy') {
     // 严格仅执行官方 `agy plugin uninstall`，不私自删除 ~/.gemini/config/plugins 目录。
     const r = await runCli('agy', ['plugin', 'uninstall', trimmed], { env, timeout: 60_000 });
     if (!r.ok) throw new Error((r.stderr || r.stdout || 'agy plugin uninstall failed').trim());
-    return listAgyPlugins(env);
+    agyPluginListCache = null;
+    return listAgyPlugins(env, { forceRefresh: true });
   }
 
   if (target === 'acp:mcode') {
@@ -961,8 +1004,8 @@ async function removePlugin({ agent, id, env, dataRoot }) {
   if (target === 'acp:pi') {
     const piDir = join(home(), '.pi', 'agent');
     if (trimmed.startsWith('local-ext:')) {
-      const name = trimmed.slice('local-ext:'.length);
-      if (!name || name.includes('/') || name.includes('\\') || name === '..') throw new Error('invalid extension name');
+      const name = safePluginDirName(trimmed.slice('local-ext:'.length));
+      if (!name) throw new Error('invalid extension name');
       await rm(join(piDir, 'extensions', name), { recursive: true, force: true });
       await rm(join(piDir, 'extensions-disabled', name), { recursive: true, force: true });
       return listPiExtensions(env);
@@ -991,7 +1034,7 @@ async function removePlugin({ agent, id, env, dataRoot }) {
   if (disabledPath && existsSync(disabledPath)) { await rm(disabledPath, { recursive: true, force: true }); removedLocal = true; }
   const disabledProfilePath = join(baseDir, 'profiles', 'acp', 'agentbox-disabled-plugins.json');
   const disabledMap = await readJsonSafe(disabledProfilePath, {});
-  if (disabledMap && disabledMap[trimmed]) {
+  if (hasOwnKey(disabledMap, trimmed)) {
     delete disabledMap[trimmed];
     await writeJsonAtomic(disabledProfilePath, disabledMap);
     removedLocal = true;
@@ -1138,7 +1181,7 @@ async function scanSkillsFromDir({
 
     const parsed = parseFrontmatter(raw);
     const metaKey = origin === 'user' ? `${scopeId}:${ent.name}` : `${scopeId}:${origin}:${ent.name}`;
-    const savedMeta = metaStore[metaKey] ?? {};
+    const savedMeta = hasOwnKey(metaStore, metaKey) ? metaStore[metaKey] : {};
     // 内置/插件技能按需加载默认 true，除非显式设为 alwaysApply: true / lazy: false
     const defaultLazy = origin !== 'user'
       ? parsed.meta.alwaysApply !== true && parsed.meta.lazy !== false
@@ -1289,7 +1332,8 @@ async function listSkills(dataRoot, filterScope = 'all', env = process.env) {
         const pDir = join(pRoot, ent.name);
         const meta = await readJsonSafe(join(pDir, 'plugin.json'), null);
         const pId = String(meta?.name || ent.name);
-        const enabled = typeof cfgPlugins[pId]?.enabled === 'boolean' ? cfgPlugins[pId].enabled : meta?.disabled !== true;
+        const cfgP = hasOwnKey(cfgPlugins, pId) ? cfgPlugins[pId] : undefined;
+        const enabled = typeof cfgP?.enabled === 'boolean' ? cfgP.enabled : meta?.disabled !== true;
         await scanSkillsFromDir({
           dir: join(pDir, 'skills'),
           enabled,
@@ -1381,7 +1425,12 @@ async function saveSkill(dataRoot, { scope, slug, name, description, content, en
   const otherParent = enabled ? disabledDir : activeDir;
   const targetDir = join(targetParent, safe);
   const otherDir = join(otherParent, safe);
-  if (existsSync(otherDir)) await rm(otherDir, { recursive: true, force: true });
+  // Move existing directory with rename() so bundled scripts/assets are preserved when toggling enabled.
+  if (existsSync(otherDir)) {
+    await mkdir(targetParent, { recursive: true });
+    if (existsSync(targetDir)) await rm(targetDir, { recursive: true, force: true });
+    await rename(otherDir, targetDir);
+  }
   await mkdir(targetDir, { recursive: true });
   const raw = String(content ?? '').trim().startsWith('---')
     ? patchSkillFrontmatterLazy(content, Boolean(lazy))
@@ -1511,7 +1560,7 @@ async function readCodexTomlMcp() {
   return out;
 }
 
-async function importNativeMcpConfigs(existingMap) {
+async function importNativeMcpConfigs(existingMap, suppressedSet) {
   const sources = [
     { file: join(home(), '.gemini', 'config', 'mcp_config.json'), agent: 'acp:agy' },
     { file: join(home(), '.minimax', 'mcp.json'), agent: 'acp:mcode' },
@@ -1526,33 +1575,54 @@ async function importNativeMcpConfigs(existingMap) {
     const map = doc?.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : null;
     if (!map) continue;
     for (const [name, cfg] of Object.entries(map)) {
-      if (!name || existingMap.has(name) || !cfg || typeof cfg !== 'object') continue;
+      if (!name || UNSAFE_KEYS.has(name) || suppressedSet.has(name) || existingMap.has(name) || !cfg || typeof cfg !== 'object') continue;
       existingMap.set(name, normalizeMcpEntry(name, { ...cfg, agents: ['all'] }));
       imported = true;
     }
   }
   const codexMap = await readCodexTomlMcp();
   for (const [name, cfg] of Object.entries(codexMap)) {
-    if (!name || existingMap.has(name) || !cfg || typeof cfg !== 'object') continue;
+    if (!name || UNSAFE_KEYS.has(name) || suppressedSet.has(name) || existingMap.has(name) || !cfg || typeof cfg !== 'object') continue;
     existingMap.set(name, normalizeMcpEntry(name, { ...cfg, agents: ['codex'] }));
     imported = true;
   }
   return imported;
 }
 
-export async function loadUserMcpServers(dataRoot) {
+async function readMcpStore(dataRoot) {
   const path = mcpStorePath(dataRoot);
   const doc = await readJsonSafe(path, null);
   const map = new Map();
+  const suppressed = new Set(
+    Array.isArray(doc?.suppressed)
+      ? doc.suppressed.filter(s => typeof s === 'string' && s && !UNSAFE_KEYS.has(s))
+      : [],
+  );
   if (doc && typeof doc.servers === 'object' && doc.servers) {
     for (const [name, cfg] of Object.entries(doc.servers)) {
-      if (name && cfg) map.set(name, normalizeMcpEntry(name, { ...cfg, origin: 'user', originLabel: '自定义' }));
+      if (name && !UNSAFE_KEYS.has(name) && cfg) {
+        map.set(name, normalizeMcpEntry(name, { ...cfg, origin: 'user', originLabel: '自定义' }));
+      }
     }
   }
-  const imported = await importNativeMcpConfigs(map);
+  const imported = await importNativeMcpConfigs(map, suppressed);
   if (imported || !doc) {
-    await writeJsonAtomic(path, { v: 1, servers: Object.fromEntries(map) }, { mode: 0o600 });
+    await writeMcpStore(dataRoot, map, suppressed);
   }
+  return { map, suppressed };
+}
+
+async function writeMcpStore(dataRoot, map, suppressed) {
+  const payload = {
+    v: 1,
+    servers: Object.fromEntries(map),
+    ...(suppressed && suppressed.size > 0 ? { suppressed: [...suppressed] } : {}),
+  };
+  await writeJsonAtomic(mcpStorePath(dataRoot), payload, { mode: 0o600 });
+}
+
+export async function loadUserMcpServers(dataRoot) {
+  const { map } = await readMcpStore(dataRoot);
   return map;
 }
 
@@ -1578,7 +1648,7 @@ export async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
   if ((relayExists && bridgeExists) || agyPhoneTools || runtimeToolsByRaw.has('phone')) {
     if (!seen.has('phone')) {
       seen.add('phone');
-      const ov = overrides.phone ?? {};
+      const ov = hasOwnKey(overrides, 'phone') ? overrides.phone : {};
       extras.push(normalizeMcpEntry('phone', {
         description: 'Android 手机操控与宿主命令工具集（tap / screen / apps / android_shell 等）',
         transport: 'stdio',
@@ -1602,7 +1672,7 @@ export async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
   if (agyPeersTools || runtimeToolsByRaw.has('peers')) {
     if (!seen.has('peers')) {
       seen.add('peers');
-      const ov = overrides.peers ?? {};
+      const ov = hasOwnKey(overrides, 'peers') ? overrides.peers : {};
       extras.push(normalizeMcpEntry('peers', {
         description: '多 Agent 协作通信工具集（peers / send / wait / read / work）',
         transport: 'stdio',
@@ -1635,7 +1705,7 @@ export async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
         : (doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : null);
       if (!serversObj) continue;
       for (const [srvName, cfg] of Object.entries(serversObj)) {
-        if (!srvName || !cfg || typeof cfg !== 'object') continue;
+        if (!srvName || UNSAFE_KEYS.has(srvName) || !cfg || typeof cfg !== 'object') continue;
         if (!cfg.command && !cfg.url && !cfg.serverUrl) continue;
         const uniqueKey = seen.has(srvName) ? `${shortName}/${srvName}` : srvName;
         if (seen.has(uniqueKey)) continue;
@@ -1719,9 +1789,10 @@ export async function discoverBuiltinAndPluginMcps(dataRoot, userMap, env) {
       if (!map) continue;
       const meta = await readJsonSafe(join(pDir, 'plugin.json'), null);
       const pId = String(meta?.name || ent.name);
-      const pEnabled = typeof agyPlugins[pId]?.enabled === 'boolean' ? agyPlugins[pId].enabled : meta?.disabled !== true;
+      const pCfg = hasOwnKey(agyPlugins, pId) ? agyPlugins[pId] : undefined;
+      const pEnabled = typeof pCfg?.enabled === 'boolean' ? pCfg.enabled : meta?.disabled !== true;
       for (const [srvName, cfg] of Object.entries(map)) {
-        if (!srvName || !cfg || typeof cfg !== 'object') continue;
+        if (!srvName || UNSAFE_KEYS.has(srvName) || !cfg || typeof cfg !== 'object') continue;
         const uniqueKey = seen.has(srvName) ? `agy/${srvName}` : srvName;
         if (seen.has(uniqueKey)) continue;
         seen.add(uniqueKey);
@@ -1883,6 +1954,14 @@ export async function syncMcpToNativeAgents(serversMap) {
   return synced;
 }
 
+/** Check whether a built-in MCP (such as `peers` or `phone`) is enabled in mcp-builtin-overrides.json. */
+export async function isBuiltinMcpEnabled(dataRoot, name) {
+  if (!name || UNSAFE_KEYS.has(name)) return false;
+  const overrides = await readJsonSafe(mcpBuiltinOverridesPath(dataRoot), {});
+  if (!hasOwnKey(overrides, name)) return true;
+  return overrides[name]?.enabled !== false;
+}
+
 /** 过滤内置 MCP（如 phone / peers），尊重用户在 MCP 管理页中的启停开关；对 Antigravity 严格零自动注入。 */
 export function wrapBuiltinMcpProvider(dataRoot, provider) {
   return async (cwd, key, backendId) => {
@@ -1893,9 +1972,8 @@ export function wrapBuiltinMcpProvider(dataRoot, provider) {
     if (!Array.isArray(list) || list.length === 0) return [];
     const overrides = await readJsonSafe(mcpBuiltinOverridesPath(dataRoot), {});
     return list.filter(item => {
-      const ov = overrides[item?.name];
-      if (!ov) return true;
-      return ov.enabled !== false;
+      if (!hasOwnKey(overrides, item?.name)) return true;
+      return overrides[item.name]?.enabled !== false;
     });
   };
 }
@@ -1983,7 +2061,7 @@ export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error,
           const forceRefresh = Boolean(body.refresh || fallbackParams.get('refresh') === '1');
           const env = await getEnv();
           const data = agent === 'acp:agy'
-            ? await listAgyPlugins(env)
+            ? await listAgyPlugins(env, { forceRefresh })
             : agent === 'acp:mcode'
               ? await listMcodePlugins(env, dataRoot, { forceRefresh })
               : agent === 'acp:pi'
@@ -2055,7 +2133,7 @@ export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error,
         if (sub === '/mcp/save' && req.method === 'POST') {
           const body = await readJson(req, 256 * 1024);
           const name = String(body.name ?? '').trim();
-          if (!name || !/^[a-zA-Z0-9._-]+$/.test(name)) {
+          if (!name || !/^[a-zA-Z0-9._-]+$/.test(name) || UNSAFE_KEYS.has(name)) {
             error(res, 400, 'bad-request', 'MCP 名称仅支持字母、数字、点、下划线和连字符');
             return true;
           }
@@ -2068,10 +2146,14 @@ export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error,
             error(res, 400, 'bad-request', 'HTTP/SSE 类型 MCP 必须填写服务端 URL');
             return true;
           }
-          const map = await loadUserMcpServers(dataRoot);
-          if (body.previousName && body.previousName !== name) map.delete(body.previousName);
+          const { map, suppressed } = await readMcpStore(dataRoot);
+          suppressed.delete(name);
+          if (typeof body.previousName === 'string' && body.previousName && body.previousName !== name && !UNSAFE_KEYS.has(body.previousName)) {
+            map.delete(body.previousName);
+            suppressed.add(body.previousName);
+          }
           map.set(name, entry);
-          await writeJsonAtomic(mcpStorePath(dataRoot), { v: 1, servers: Object.fromEntries(map) }, { mode: 0o600 });
+          await writeMcpStore(dataRoot, map, suppressed);
           const synced = await syncMcpToNativeAgents(map);
           send(res, 200, await mcpResponse(synced));
           return true;
@@ -2088,19 +2170,20 @@ export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error,
             return true;
           }
           if (origin === 'builtin') {
+            if (!name || UNSAFE_KEYS.has(name)) { error(res, 400, 'bad-request', 'invalid builtin MCP name'); return true; }
             const ovPath = mcpBuiltinOverridesPath(dataRoot);
             const ov = await readJsonSafe(ovPath, {});
-            ov[name] = { ...(ov[name] ?? {}), enabled: Boolean(body.enabled) };
-            await writeJsonAtomic(ovPath, ov);
+            ov[name] = { ...(hasOwnKey(ov, name) ? ov[name] : {}), enabled: Boolean(body.enabled) };
+            await writeJsonAtomic(ovPath, ov, { mode: 0o600 });
             send(res, 200, await mcpResponse());
             return true;
           }
-          const map = await loadUserMcpServers(dataRoot);
+          const { map, suppressed } = await readMcpStore(dataRoot);
           const existing = map.get(name);
           if (!existing) { error(res, 404, 'not-found', '未找到指定 MCP 服务器'); return true; }
           existing.enabled = Boolean(body.enabled);
           map.set(existing.name, existing);
-          await writeJsonAtomic(mcpStorePath(dataRoot), { v: 1, servers: Object.fromEntries(map) }, { mode: 0o600 });
+          await writeMcpStore(dataRoot, map, suppressed);
           const synced = await syncMcpToNativeAgents(map);
           send(res, 200, await mcpResponse(synced));
           return true;
@@ -2110,28 +2193,33 @@ export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error,
           const name = String(body.name ?? '');
           const origin = String(body.origin ?? 'user');
           if (origin === 'builtin') {
+            if (!name || UNSAFE_KEYS.has(name)) { error(res, 400, 'bad-request', 'invalid builtin MCP name'); return true; }
             const ovPath = mcpBuiltinOverridesPath(dataRoot);
             const ov = await readJsonSafe(ovPath, {});
-            ov[name] = { ...(ov[name] ?? {}), lazy: Boolean(body.lazy) };
-            await writeJsonAtomic(ovPath, ov);
+            ov[name] = { ...(hasOwnKey(ov, name) ? ov[name] : {}), lazy: Boolean(body.lazy) };
+            await writeJsonAtomic(ovPath, ov, { mode: 0o600 });
             send(res, 200, await mcpResponse());
             return true;
           }
-          const map = await loadUserMcpServers(dataRoot);
+          const { map, suppressed } = await readMcpStore(dataRoot);
           const existing = map.get(name);
           if (!existing) { error(res, 404, 'not-found', '未找到指定 MCP 服务器'); return true; }
           existing.lazy = Boolean(body.lazy);
           map.set(existing.name, existing);
-          await writeJsonAtomic(mcpStorePath(dataRoot), { v: 1, servers: Object.fromEntries(map) }, { mode: 0o600 });
+          await writeMcpStore(dataRoot, map, suppressed);
           const synced = await syncMcpToNativeAgents(map);
           send(res, 200, await mcpResponse(synced));
           return true;
         }
         if (sub === '/mcp/delete' && req.method === 'POST') {
           const body = await readJson(req, 64 * 1024);
-          const map = await loadUserMcpServers(dataRoot);
-          map.delete(String(body.name ?? ''));
-          await writeJsonAtomic(mcpStorePath(dataRoot), { v: 1, servers: Object.fromEntries(map) }, { mode: 0o600 });
+          const deletedName = String(body.name ?? '').trim();
+          const { map, suppressed } = await readMcpStore(dataRoot);
+          if (deletedName && !UNSAFE_KEYS.has(deletedName)) {
+            map.delete(deletedName);
+            suppressed.add(deletedName);
+          }
+          await writeMcpStore(dataRoot, map, suppressed);
           const synced = await syncMcpToNativeAgents(map);
           send(res, 200, await mcpResponse(synced));
           return true;
@@ -2174,7 +2262,9 @@ export function createEcosystemRoutes({ dataRoot, getHub, send, readJson, error,
         error(res, 404, 'not-found', `unknown ecosystem route: ${sub}`);
         return true;
       } catch (err) {
-        error(res, 500, 'ecosystem-error', err?.message || '生态操作失败');
+        const status = err?.status === 400 || err?.status === 409 || err?.status === 413 ? err.status : 500;
+        const code = err?.code || (status === 400 ? 'bad-request' : status === 409 ? 'busy' : 'ecosystem-error');
+        error(res, status, code, err?.message || '生态操作失败');
         return true;
       }
     },

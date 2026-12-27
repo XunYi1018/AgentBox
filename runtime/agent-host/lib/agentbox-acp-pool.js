@@ -368,12 +368,26 @@ export class AcpConnectionPool {
     if (this.#singleSessionKeys.has(entry.key) && entry.handles.size > 0) return null;
 
     this.#clearStandby(entry);
+    const MAX_REPLAY_UPDATES = 2_000;
+    const MAX_REPLAY_BYTES = 2 * 1024 * 1024;
     const updates = [];
+    let replayBytes = 0;
+    let capped = false;
     const handle = new PooledAcpHandle(this, entry, {
       notification: (method, params) => {
-        if (method === 'session/update' && params?.sessionId === sessionId && params.update) {
-          updates.push(params.update);
+        if (capped || method !== 'session/update' || params?.sessionId !== sessionId || !params.update) return;
+        if (updates.length >= MAX_REPLAY_UPDATES) {
+          capped = true;
+          return;
         }
+        let size = 0;
+        try { size = Buffer.byteLength(JSON.stringify(params.update), 'utf8'); } catch { return; }
+        if (replayBytes + size > MAX_REPLAY_BYTES) {
+          capped = true;
+          return;
+        }
+        replayBytes += size;
+        updates.push(params.update);
       },
       request: method =>
         method === 'session/request_permission'
@@ -436,7 +450,17 @@ export class AcpConnectionPool {
     if (this.#entries.get(entry.key) === entry) this.#entries.delete(entry.key);
     for (const disc of entry.discoveries) disc.connections?.delete(entry.raw);
     entry.discoveries.clear();
+    const wasClosed = entry.closed;
     entry.closed = true;
+    const remaining = [...entry.handles];
+    entry.handles.clear();
+    entry.sessions.clear();
+    entry.pendingNewHandle = null;
+    if (!wasClosed) {
+      for (const handle of remaining) {
+        try { handle.handlers.exit({ code: null, signal: null, expected: true }); } catch { /* ignore */ }
+      }
+    }
     const raw = entry.raw;
     if (raw) {
       try { await raw.close(); } catch { /* ignore shutdown errors */ }

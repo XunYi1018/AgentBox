@@ -7,11 +7,11 @@
 //   4. MCP 一键健康探活与延迟/工具数实时体检（HTTP/SSE + Stdio + mi-browser CDP 专项诊断）
 //   6. 内置 CLI 统一版本与更新中心（agy / mcode / dsh / pi + agy 锁版与 .old 回滚）
 import { execFile, spawn } from 'node:child_process';
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { agyRelease, checkAgentUpdate, installAgent } from './agents/agent-install.js';
 import { readCliPolicy, writeCliPolicy } from './agentbox-migrations.js';
@@ -24,6 +24,16 @@ import {
 } from './ecosystem.js';
 
 const execFileAsync = promisify(execFile);
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_RC_LOG_BYTES = 2 * 1024 * 1024;
+const MAX_PROBE_BYTES = 256 * 1024;
+
+function httpError(status, code, message) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  return err;
+}
 
 function home() {
   return process.env.HOME || homedir();
@@ -39,9 +49,14 @@ async function readJsonSafe(filePath, fallback) {
 
 async function writeFileAtomic(filePath, content, { mode = 0o600 } = {}) {
   await mkdir(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, content, { encoding: 'utf8', mode });
-  await rename(tmp, filePath);
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, content, { encoding: 'utf8', mode });
+    await rename(tmp, filePath);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 // ============================================================================
@@ -55,14 +70,16 @@ const PORTABLE_SINGLE_FILES = [
   '.gemini/config/mcp_config.json',
   '.dsh-go/agents/mcp-servers.json',
   '.dsh-go/agents/mcp-builtin-overrides.json',
-  '.dsh-go/agents/skills-meta.json',
-  '.dsh-go/cli-policy.json',
-  '.dsh-go/agentbox-context-prefs.json',
+  '.dsh-go/agents/skills-state.json',
+  '.dsh-go/agents/cli-policy.json',
+  '.dsh-go/agents/agentbox-context-prefs.json',
   '.pi/agent/settings.json',
   '.pi/agent/models.json',
   '.pi/agent/mcp.json',
-  '.dsh/cordis.patch.yml',
+  '.dsh/profiles/acp/cordis.patch.yml',
 ];
+
+const PORTABLE_SINGLE_FILES_SET = new Set(PORTABLE_SINGLE_FILES);
 
 const PORTABLE_DIRS = [
   '.gemini/config/skills',
@@ -87,6 +104,7 @@ function sanitizeJsonValue(value, keyHint = '') {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
+      if (UNSAFE_KEYS.has(k)) continue;
       out[k] = sanitizeJsonValue(v, k);
     }
     return out;
@@ -115,6 +133,7 @@ function preserveExistingSecrets(existing, incoming) {
       existing && typeof existing === 'object' && !Array.isArray(existing)) {
     const out = { ...incoming };
     for (const [k, v] of Object.entries(incoming)) {
+      if (UNSAFE_KEYS.has(k)) continue;
       if (Object.hasOwn(existing, k)) {
         out[k] = preserveExistingSecrets(existing[k], v);
       }
@@ -161,7 +180,122 @@ function isSafeRelativeHomePath(rel) {
   if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || isAbsolute(rel)) return false;
   const parts = rel.split('/');
   if (parts.some(p => !p || p === '.' || p === '..')) return false;
+  if (posix.normalize(rel) !== rel) return false;
   return true;
+}
+
+function isAllowedPortableRelPath(rel) {
+  if (!isSafeRelativeHomePath(rel)) return false;
+  if (PORTABLE_SINGLE_FILES_SET.has(rel)) return true;
+  return PORTABLE_DIRS.some(dir => rel.startsWith(`${dir}/`));
+}
+
+function isStrictlyContained(targetPath, rootPath) {
+  const prefix = rootPath === '/' ? '/' : `${rootPath}/`;
+  return targetPath.startsWith(prefix);
+}
+
+/** Reject symlinks anywhere along `rel` and confirm deepest existing ancestor resolves inside `realHome`. */
+async function resolveSafePortableTarget(homeDir, realHome, rel) {
+  if (!isAllowedPortableRelPath(rel)) return null;
+  const parts = rel.split('/');
+  let cur = homeDir;
+  let deepestExisting = realHome;
+  let missingSeen = false;
+  for (const part of parts) {
+    cur = join(cur, part);
+    if (missingSeen) continue;
+    try {
+      const lst = await lstat(cur);
+      if (lst.isSymbolicLink()) return null;
+      deepestExisting = await realpath(cur);
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        missingSeen = true;
+      } else {
+        return null;
+      }
+    }
+  }
+  if (deepestExisting !== realHome && !isStrictlyContained(deepestExisting, realHome)) {
+    return null;
+  }
+  const dst = resolve(homeDir, rel);
+  if (!isStrictlyContained(dst, resolve(homeDir))) return null;
+  return dst;
+}
+
+async function resolveExportTargetPath(dataRoot, rawDestPath, fallbackFilename) {
+  const allowedRoots = ['/sdcard/Download/AgentBox', resolve(dataRoot, 'exports')];
+  const raw = String(rawDestPath ?? '').trim();
+
+  const pickDefaultRoot = async () => {
+    const sdcardDir = allowedRoots[0];
+    try {
+      await mkdir(sdcardDir, { recursive: true });
+      const probe = join(sdcardDir, `.write-test-${randomUUID()}`);
+      await writeFile(probe, 'ok', { mode: 0o600 });
+      await rm(probe, { force: true });
+      return sdcardDir;
+    } catch {
+      const fallback = allowedRoots[1];
+      await mkdir(fallback, { recursive: true, mode: 0o700 });
+      await chmod(fallback, 0o700).catch(() => {});
+      return fallback;
+    }
+  };
+
+  if (!raw) {
+    return join(await pickDefaultRoot(), fallbackFilename);
+  }
+  if (raw.includes('\0') || raw.includes('\\')) {
+    throw httpError(400, 'bad-request', '导出路径包含非法字符');
+  }
+  const segments = raw.split('/');
+  if (segments.some(seg => seg === '..')) {
+    throw httpError(400, 'bad-request', '导出路径不允许包含 ..');
+  }
+  if (!isAbsolute(raw)) {
+    const name = basename(raw);
+    if (!name || name === '.' || name === '..' || name !== raw) {
+      throw httpError(400, 'bad-request', '相对导出路径仅允许安全文件名');
+    }
+    return join(await pickDefaultRoot(), name);
+  }
+
+  const resolvedTarget = resolve(raw);
+  const matchedRoot = allowedRoots.find(root => isStrictlyContained(resolvedTarget, root));
+  if (!matchedRoot) {
+    throw httpError(400, 'bad-request', '导出路径仅允许位于 /sdcard/Download/AgentBox 或应用 exports 目录内');
+  }
+
+  await mkdir(matchedRoot, { recursive: true, mode: matchedRoot === allowedRoots[1] ? 0o700 : 0o755 }).catch(() => {});
+  if (existsSync(matchedRoot)) {
+    const realRoot = await realpath(matchedRoot);
+    const rel = relative(matchedRoot, resolvedTarget).replace(/\\/g, '/');
+    let cur = matchedRoot;
+    let deepestExisting = realRoot;
+    let missingSeen = false;
+    for (const part of rel.split('/')) {
+      cur = join(cur, part);
+      if (missingSeen) continue;
+      try {
+        const lst = await lstat(cur);
+        if (lst.isSymbolicLink()) {
+          throw httpError(400, 'bad-request', '导出路径不允许包含符号链接');
+        }
+        deepestExisting = await realpath(cur);
+      } catch (err) {
+        if (err?.status === 400) throw err;
+        if (err?.code === 'ENOENT') missingSeen = true;
+        else throw httpError(400, 'bad-request', '导出路径不可访问');
+      }
+    }
+    if (deepestExisting !== realRoot && !isStrictlyContained(deepestExisting, realRoot)) {
+      throw httpError(400, 'bad-request', '导出路径超出允许目录');
+    }
+  }
+  return resolvedTarget;
 }
 
 function encryptProfileEnvelope(plainObj, passphrase) {
@@ -188,14 +322,17 @@ function encryptProfileEnvelope(plainObj, passphrase) {
 }
 
 function decryptProfileEnvelope(envelope, passphrase) {
-  if (!passphrase) throw new Error('该配置文件已加密，请输入导出时设置的解密口令');
+  if (!passphrase) throw httpError(400, 'bad-request', '该配置文件已加密，请输入导出时设置的解密口令');
   const salt = Buffer.from(String(envelope.salt ?? ''), 'base64');
   const iv = Buffer.from(String(envelope.iv ?? ''), 'base64');
   const authTag = Buffer.from(String(envelope.authTag ?? ''), 'base64');
   const ciphertext = Buffer.from(String(envelope.ciphertext ?? ''), 'base64');
+  if (salt.length !== 16 || iv.length !== 12 || authTag.length !== 16) {
+    throw httpError(400, 'bad-request', '加密快照参数无效或已损坏');
+  }
   const key = scryptSync(passphrase, salt, 32, { N: 16384, r: 8, p: 1 });
   try {
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
     const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
     return JSON.parse(plain);
@@ -213,8 +350,8 @@ async function exportPortableProfile(dataRoot, { sanitize = true, passphrase = '
     const abs = join(h, rel);
     if (!existsSync(abs)) continue;
     try {
-      const st = await stat(abs);
-      if (!st.isFile() || st.size > 512 * 1024) continue;
+      const lst = await lstat(abs);
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.size > 512 * 1024) continue;
       collected.push({ path: rel, content: await readFile(abs, 'utf8') });
     } catch { /* skip */ }
   }
@@ -224,7 +361,7 @@ async function exportPortableProfile(dataRoot, { sanitize = true, passphrase = '
 
   const cleanPass = typeof passphrase === 'string' ? passphrase.trim() : '';
   if (cleanPass && cleanPass.length < 4) {
-    throw new Error('加密口令至少需要 4 位字符');
+    throw httpError(400, 'bad-request', '加密口令至少需要 4 位字符');
   }
   // 无口令导出时默认脱敏；加密导出时按用户 sanitize 参数决定是否同时脱敏
   const effectiveSanitize = cleanPass ? sanitize === true : sanitize !== false;
@@ -246,19 +383,7 @@ async function exportPortableProfile(dataRoot, { sanitize = true, passphrase = '
 
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
   const tag = cleanPass ? 'encrypted' : (effectiveSanitize ? 'sanitized' : 'full');
-  let targetPath = String(destPath ?? '').trim();
-  if (!targetPath) {
-    const sdcardDir = '/sdcard/Download/AgentBox';
-    let chosenDir = join(dataRoot, 'exports');
-    try {
-      await mkdir(sdcardDir, { recursive: true });
-      const probe = join(sdcardDir, `.write-test-${process.pid}`);
-      await writeFile(probe, 'ok');
-      await rm(probe, { force: true });
-      chosenDir = sdcardDir;
-    } catch { /* fallback to dataRoot/exports */ }
-    targetPath = join(chosenDir, `agentbox-profile-${stamp}-${tag}.json`);
-  }
+  const targetPath = await resolveExportTargetPath(dataRoot, destPath, `agentbox-profile-${stamp}-${tag}.json`);
 
   await writeFileAtomic(targetPath, serialized, { mode: 0o600 });
   return {
@@ -287,22 +412,30 @@ async function importPortableProfile(dataRoot, { path = '', passphrase = '' } = 
   }
 
   const h = home();
+  const realHome = await realpath(h);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupDir = join(dataRoot, 'pre-import-backups', stamp);
+  const backupRoot = join(dataRoot, 'pre-import-backups');
+  const backupDir = join(backupRoot, stamp);
   let restoredCount = 0;
   let backedUpCount = 0;
 
   for (const [rel, incomingText] of Object.entries(files)) {
-    if (!isSafeRelativeHomePath(rel) || typeof incomingText !== 'string') continue;
-    const dst = resolve(h, rel);
-    if (!dst.startsWith(resolve(h) + '/') && dst !== resolve(h)) continue;
+    if (typeof incomingText !== 'string') continue;
+    const dst = await resolveSafePortableTarget(h, realHome, rel);
+    if (!dst) continue;
 
     let finalText = incomingText;
     if (existsSync(dst)) {
       const bakPath = join(backupDir, rel);
-      await mkdir(dirname(bakPath), { recursive: true });
-      await copyFile(dst, bakPath).catch(() => {});
-      backedUpCount += 1;
+      await mkdir(backupRoot, { recursive: true, mode: 0o700 });
+      await chmod(backupRoot, 0o700);
+      await mkdir(dirname(bakPath), { recursive: true, mode: 0o700 });
+      await chmod(backupDir, 0o700);
+      try {
+        await copyFile(dst, bakPath);
+        await chmod(bakPath, 0o600);
+        backedUpCount += 1;
+      } catch { /* ignore backup error */ }
       if (rel.endsWith('.json')) {
         try {
           const oldJson = JSON.parse(await readFile(dst, 'utf8'));
@@ -311,8 +444,7 @@ async function importPortableProfile(dataRoot, { path = '', passphrase = '' } = 
         } catch { /* write raw text */ }
       }
     }
-    const sensitive = rel.includes('mcp') || rel.includes('models.json') || rel.includes('policy');
-    await writeFileAtomic(dst, finalText, { mode: sensitive ? 0o600 : 0o644 });
+    await writeFileAtomic(dst, finalText, { mode: 0o600 });
     restoredCount += 1;
   }
 
@@ -364,6 +496,17 @@ function classifyProcess(pid, name, cmdline) {
 function isContainerOwnedProcess(cmdline, name) {
   const s = `${name} ${cmdline}`;
   return /agent-host|dsh-go-agents|\/opt\/node|\/usr\/local\/bin\/|\/root\/|pty-helper|\bagy\b|\bmcode\b|\bdsh\b|\bpi-acp\b|\bclaude\b|\bcodex\b|mcp|bash|\/bin\/sh|python3/.test(s);
+}
+
+function redactCmdline(cmdline) {
+  if (!cmdline) return '';
+  return String(cmdline)
+    .replace(/(--?(?:token|api[-_]?key|secret|password|passwd|auth(?:orization)?|bearer|cookie|access[-_]?token))=([^\s]+)/gi, `$1=${REDACTED}`)
+    .replace(/(--?(?:token|api[-_]?key|secret|password|passwd|auth(?:orization)?|bearer|cookie|access[-_]?token))\s+([^\s-][^\s]*)/gi, `$1 ${REDACTED}`)
+    .replace(/(Authorization:\s*(?:Bearer\s+)?)[^\s]+/gi, `$1${REDACTED}`)
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, `$1${REDACTED}`)
+    .replace(/\b([A-Za-z_][A-Za-z0-9_]*(?:TOKEN|API_KEY|SECRET|PASSWORD|PASSWD|COOKIE|CREDENTIAL)[A-Za-z0-9_]*)=([^\s]+)/gi, `$1=${REDACTED}`)
+    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|tvly-[A-Za-z0-9_-]{12,}|gh[pou]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})\b/g, REDACTED);
 }
 
 async function listContainerProcesses(hub) {
@@ -429,7 +572,7 @@ async function listContainerProcesses(hub) {
         threads,
         cpuSec,
         ageSec,
-        cmdline: cmdline.slice(0, 220),
+        cmdline: redactCmdline(cmdline).slice(0, 220),
       });
     } catch { /* process exited */ }
   }
@@ -572,7 +715,7 @@ function createRemoteControlManager(dataRoot, getEnv) {
   let managedPid = 0;
   let startedAt = 0;
   let oomProtected = false;
-  let dangerouslySkip = true;
+  let dangerouslySkip = false;
 
   const statePath = join(dataRoot, 'remote-control.json');
   // 日志存于 AgentBox 自身数据目录，对 ~/.gemini/antigravity-cli/ 保持严格零写入。
@@ -609,7 +752,7 @@ function createRemoteControlManager(dataRoot, getEnv) {
       managedPid = saved.pid;
       startedAt = saved.startedAt || startedAt;
       oomProtected = Boolean(saved.oomProtected);
-      dangerouslySkip = saved.dangerouslySkip !== false;
+      dangerouslySkip = saved.dangerouslySkip === true;
       return managedPid;
     }
     managedPid = 0;
@@ -628,10 +771,15 @@ function createRemoteControlManager(dataRoot, getEnv) {
         tail: [],
       };
     }
+    let fh;
     try {
-      const buf = await readFile(logFile);
-      // 最多解析尾部 256 KB，避免长日志溢出且绝不会因 file_watcher 刷屏丢失 Connected 状态
-      const slice = buf.length > 262144 ? buf.subarray(buf.length - 262144) : buf;
+      fh = await open(logFile, 'r');
+      const st = await fh.stat();
+      // 最多读取尾部 256 KB，避免长日志整文件读入内存 OOM
+      const readLen = Math.min(st.size, 262144);
+      const pos = Math.max(0, st.size - readLen);
+      const slice = Buffer.alloc(readLen);
+      if (readLen > 0) await fh.read(slice, 0, readLen, pos);
       const allLines = slice.toString('utf8').split(/\r?\n/).filter(Boolean);
       let startIdx = 0;
       for (let i = allLines.length - 1; i >= 0; i--) {
@@ -709,11 +857,28 @@ function createRemoteControlManager(dataRoot, getEnv) {
         lastLine: '',
         tail: [],
       };
+    } finally {
+      await fh?.close().catch(() => {});
     }
   }
 
+  function resolveAgyBin(env) {
+    const candidates = ['/usr/local/bin/agy', join(home(), '.local', 'bin', 'agy')];
+    for (const p of candidates) {
+      if (existsSync(p)) return p;
+    }
+    const pathStr = String(env?.PATH || process.env.PATH || '');
+    for (const dir of pathStr.split(delimiter).filter(Boolean)) {
+      const p = join(dir, 'agy');
+      if (existsSync(p)) return p;
+    }
+    return null;
+  }
+
+  let startInFlight = null;
+
   async function status() {
-    const agyInstalled = existsSync('/usr/local/bin/agy') || existsSync(join(home(), '.local', 'bin', 'agy'));
+    const agyInstalled = Boolean(resolveAgyBin());
     const pid = await resolveLivePid();
     const running = pid > 0;
     const rssMb = running ? await readPidRssMb(pid) : 0;
@@ -741,17 +906,20 @@ function createRemoteControlManager(dataRoot, getEnv) {
     };
   }
 
-  async function start({ dangerouslySkipPermissions = true, addDirs = [], protectOom = true } = {}) {
+  async function startImpl({ dangerouslySkipPermissions = false, addDirs = [], protectOom = true } = {}) {
     const existingPid = await resolveLivePid();
     if (existingPid > 0) return status();
 
-    const agyBin = existsSync('/usr/local/bin/agy') ? '/usr/local/bin/agy' : 'agy';
-    if (agyBin === '/usr/local/bin/agy' && !existsSync(agyBin)) {
+    const env = { ...(await getEnv()), HOME: home() };
+    const agyBin = resolveAgyBin(env);
+    if (!agyBin) {
       throw new Error('未检测到 Antigravity CLI (agy)，请先在 Agent 页或 CLI 更新中心安装');
     }
 
-    await mkdir(dirname(logFile), { recursive: true });
-    await writeFile(logFile, `[agentbox] starting agy remote-control at ${new Date().toISOString()}\n`, { mode: 0o600 });
+    await mkdir(dirname(logFile), { recursive: true, mode: 0o700 });
+    const header = `[agentbox] starting agy remote-control at ${new Date().toISOString()}\n`;
+    await writeFile(logFile, header, { mode: 0o600 });
+    let logBytes = Buffer.byteLength(header, 'utf8');
 
     const args = ['--remote-control'];
     if (dangerouslySkipPermissions) args.push('--dangerously-skip-permissions');
@@ -761,22 +929,64 @@ function createRemoteControlManager(dataRoot, getEnv) {
     }
     args.push('--log-file', logFile, 'server', 'run');
 
-    const env = { ...(await getEnv()), HOME: home() };
     const policy = await readCliPolicy(dataRoot);
     if (policy.agyAutoUpdateDisabled) env.AGY_CLI_DISABLE_AUTO_UPDATE = '1';
 
-    const proc = spawn(agyBin, args, {
-      cwd: home(),
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    });
+    let proc;
+    try {
+      proc = spawn(agyBin, args, {
+        cwd: home(),
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      });
+    } catch (err) {
+      throw new Error(`启动 Antigravity Remote Control 失败：${err?.message ?? err}`);
+    }
+
     const appendOutput = chunk => {
       const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-      if (text.trim()) {
-        void writeFile(logFile, text, { flag: 'a', mode: 0o600 }).catch(() => {});
-      }
+      if (!text.trim()) return;
+      const chunkBytes = Buffer.byteLength(text, 'utf8');
+      if (logBytes + chunkBytes > MAX_RC_LOG_BYTES) return;
+      logBytes += chunkBytes;
+      void writeFile(logFile, text, { flag: 'a', mode: 0o600 }).catch(() => {});
     };
+
+    const spawnErr = await new Promise(resolveSpawn => {
+      let settled = false;
+      const onError = err => {
+        if (settled) return;
+        settled = true;
+        proc.off('spawn', onSpawn);
+        resolveSpawn(err);
+      };
+      const onSpawn = () => {
+        if (settled) return;
+        settled = true;
+        proc.off('error', onError);
+        resolveSpawn(null);
+      };
+      proc.once('error', onError);
+      proc.once('spawn', onSpawn);
+    });
+    proc.on('error', err => {
+      if (child === proc) {
+        child = null;
+        managedPid = 0;
+      }
+      appendOutput(`[agentbox] agy remote-control error: ${err?.message ?? err}\n`);
+    });
+    proc.on('exit', () => {
+      if (child === proc) {
+        child = null;
+        managedPid = 0;
+      }
+    });
+    if (spawnErr) {
+      throw new Error(`启动 Antigravity Remote Control 失败：${spawnErr?.message ?? spawnErr}`);
+    }
+
     proc.stdout?.on('data', appendOutput);
     proc.stderr?.on('data', appendOutput);
     proc.unref?.();
@@ -816,6 +1026,15 @@ function createRemoteControlManager(dataRoot, getEnv) {
     return status();
   }
 
+  function start(opts = {}) {
+    if (startInFlight) return startInFlight;
+    const promise = startImpl(opts).finally(() => {
+      if (startInFlight === promise) startInFlight = null;
+    });
+    startInFlight = promise;
+    return promise;
+  }
+
   async function stop() {
     const pid = await resolveLivePid();
     if (pid > 0) {
@@ -842,6 +1061,41 @@ function createRemoteControlManager(dataRoot, getEnv) {
 // ============================================================================
 // 4. MCP 一键健康探活与延迟 / 工具数实时体检
 // ============================================================================
+
+async function readBoundedMcpResponse(res, maxBytes = MAX_PROBE_BYTES) {
+  const contentType = String(res.headers.get('content-type') ?? '').toLowerCase();
+  const isSse = contentType.includes('text/event-stream');
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf8');
+  let text = '';
+  let bytes = 0;
+  try {
+    while (bytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const slice = value.byteLength > maxBytes - bytes ? value.subarray(0, maxBytes - bytes) : value;
+      bytes += slice.byteLength;
+      text += decoder.decode(slice, { stream: bytes < maxBytes });
+      if (isSse) {
+        for (const line of text.split(/\r?\n/)) {
+          if (line.startsWith('data:')) {
+            const jsonPart = line.slice(5).trim();
+            if (jsonPart.startsWith('{')) {
+              try {
+                JSON.parse(jsonPart);
+                return text;
+              } catch { /* wait for full SSE JSON frame */ }
+            }
+          }
+        }
+      }
+    }
+    return text;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
 
 async function probeHttpMcp(server) {
   const started = Date.now();
@@ -888,6 +1142,7 @@ async function probeHttpMcp(server) {
     const latencyMs = Date.now() - started;
 
     if (initRes.status === 401 || initRes.status === 403) {
+      await initRes.body?.cancel?.().catch(() => {});
       return {
         name: server.name,
         ok: false,
@@ -900,6 +1155,7 @@ async function probeHttpMcp(server) {
 
     // 某些旧 SSE 端点只接受 GET /sse 握手，POST 返回 405 时降级探测 GET 连通性
     if (initRes.status === 405 && server.transport === 'sse') {
+      await initRes.body?.cancel?.().catch(() => {});
       const sseRes = await fetch(server.url, {
         method: 'GET',
         headers: { accept: 'text/event-stream', ...(server.headers ?? {}) },
@@ -917,6 +1173,7 @@ async function probeHttpMcp(server) {
     }
 
     if (!initRes.ok) {
+      await initRes.body?.cancel?.().catch(() => {});
       return {
         name: server.name,
         ok: false,
@@ -928,7 +1185,7 @@ async function probeHttpMcp(server) {
     }
 
     const sessionId = initRes.headers.get('mcp-session-id');
-    const initText = await initRes.text();
+    const initText = await readBoundedMcpResponse(initRes, MAX_PROBE_BYTES);
     const initJson = parseMcpBody(initText);
     const serverTitle = initJson?.result?.serverInfo?.name || '';
 
@@ -942,10 +1199,12 @@ async function probeHttpMcp(server) {
         signal: AbortSignal.timeout(6_000),
       });
       if (listRes.ok) {
-        const listJson = parseMcpBody(await listRes.text());
+        const listJson = parseMcpBody(await readBoundedMcpResponse(listRes, MAX_PROBE_BYTES));
         if (Array.isArray(listJson?.result?.tools)) {
           toolsCount = listJson.result.tools.length;
         }
+      } else {
+        await listRes.body?.cancel?.().catch(() => {});
       }
     } catch { /* initialize 已成功，tools/list 失败仍算连通 */ }
 
@@ -1023,7 +1282,14 @@ async function probeStdioMcp(server, env) {
       });
     }
 
+    proc.stdin?.on('error', () => {});
+    const safeWriteStdin = text => {
+      if (!proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) return;
+      try { proc.stdin.write(text); } catch { /* ignore EPIPE */ }
+    };
+
     let stdoutBuf = '';
+    let stdoutTotal = 0;
     let stderrBuf = '';
     let initialized = false;
     let initLatency = 0;
@@ -1069,6 +1335,19 @@ async function probeStdioMcp(server, env) {
     });
 
     proc.stdout?.on('data', chunk => {
+      stdoutTotal += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), 'utf8');
+      if (stdoutTotal > MAX_PROBE_BYTES) {
+        finish({
+          name: server.name,
+          ok: initialized,
+          latencyMs: initLatency || (Date.now() - started),
+          toolsCount: server.toolsCount || 0,
+          statusText: initialized ? `正常 · ${initLatency || (Date.now() - started)}ms` : '响应过大',
+          detail: cdpHint,
+          error: initialized ? '' : 'Stdio MCP 输出超过 256 KiB 上限',
+        });
+        return;
+      }
       stdoutBuf += chunk.toString('utf8');
       const lines = stdoutBuf.split('\n');
       stdoutBuf = lines.pop() ?? '';
@@ -1080,8 +1359,8 @@ async function probeStdioMcp(server, env) {
           if (msg.id === 1 && msg.result) {
             initialized = true;
             initLatency = Date.now() - started;
-            proc.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-            proc.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
+            safeWriteStdin(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+            safeWriteStdin(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
           } else if (msg.id === 2 && msg.result) {
             const toolsCount = Array.isArray(msg.result.tools) ? msg.result.tools.length : 0;
             const latencyMs = initLatency || (Date.now() - started);
@@ -1116,7 +1395,7 @@ async function probeStdioMcp(server, env) {
       }
     });
 
-    proc.stdin?.write(`${JSON.stringify({
+    safeWriteStdin(`${JSON.stringify({
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
@@ -1271,7 +1550,7 @@ async function rollbackAgyBinary() {
   if (!existsSync(oldBin)) {
     throw new Error('未找到可回滚的历史备份 (/usr/local/bin/agy.old)');
   }
-  const swapTmp = join(agyRelease.dir, `.agy-swap-${process.pid}`);
+  const swapTmp = join(agyRelease.dir, `.agy-swap-${randomUUID()}`);
   try {
     let prevVersion = '';
     if (existsSync(currentBin)) {
@@ -1294,13 +1573,23 @@ async function rollbackAgyBinary() {
   }
 }
 
+function resolveContextDataDir(dataRoot, backend) {
+  if (typeof backend !== 'string' || !/^[A-Za-z0-9._:-]+$/.test(backend)) return null;
+  const slug = backend.replace(/[^A-Za-z0-9._-]/g, '-');
+  if (!slug || slug === '.' || slug === '..') return null;
+  return join(dataRoot, 'backends', slug);
+}
+
 // ============================================================================
 // 统一路由挂载工厂（在 server.js 仅需 1 行调用，彻底解耦上游）
 // ============================================================================
 
+export { redactCmdline };
+
 export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, error, resolveEnv }) {
   const getEnv = async () => (typeof resolveEnv === 'function' ? await resolveEnv() : process.env);
   const remoteControl = createRemoteControlManager(dataRoot, getEnv);
+  let cliOpInFlight = false;
 
   return {
     dispose: () => remoteControl.dispose(),
@@ -1368,7 +1657,7 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
         if (sub === '/remote-control/start' && req.method === 'POST') {
           const body = await readJson(req, 16 * 1024);
           send(res, 200, await remoteControl.start({
-            dangerouslySkipPermissions: body.dangerouslySkipPermissions !== false,
+            dangerouslySkipPermissions: body.dangerouslySkipPermissions === true,
             addDirs: Array.isArray(body.addDirs) ? body.addDirs : [],
             protectOom: body.protectOom !== false,
           }));
@@ -1404,7 +1693,6 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
         if (sub === '/cli/update' && req.method === 'POST') {
           const body = await readJson(req, 8 * 1024);
           const target = String(body.agent ?? '').trim();
-          const env = await getEnv();
           const ids = target === 'all'
             ? MANAGED_CLIS.map(c => c.id)
             : MANAGED_CLIS.filter(c => c.id === target).map(c => c.id);
@@ -1412,20 +1700,48 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
             error(res, 400, 'bad-request', '未知的目标 CLI');
             return true;
           }
-          const results = [];
-          for (const id of ids) {
-            const r = await installAgent(id, undefined, dataRoot, { version: 'latest', env });
-            results.push({ id, ok: r.ok, tail: r.tail ?? [] });
+          if (cliOpInFlight) {
+            error(res, 409, 'busy', '已有 CLI 更新或回滚任务正在进行');
+            return true;
           }
-          const status = await getCliStatus(dataRoot, env, { checkLatest: false });
-          send(res, 200, { ok: results.every(r => r.ok), results, status });
+          cliOpInFlight = true;
+          try {
+            const env = await getEnv();
+            const hub = getHub?.();
+            const results = [];
+            for (const id of ids) {
+              try {
+                const r = typeof hub?.install === 'function'
+                  ? await hub.install(id, undefined, { version: 'latest' })
+                  : await installAgent(id, undefined, dataRoot, { version: 'latest', env });
+                results.push({ id, ok: Boolean(r?.ok), tail: r?.tail ?? [] });
+              } catch (err) {
+                results.push({ id, ok: false, tail: [String(err?.message ?? err)] });
+              }
+            }
+            const status = await getCliStatus(dataRoot, env, { checkLatest: false });
+            send(res, 200, { ok: results.every(r => r.ok), results, status });
+          } finally {
+            cliOpInFlight = false;
+          }
           return true;
         }
         if (sub === '/cli/rollback' && req.method === 'POST') {
-          await rollbackAgyBinary();
-          const env = await getEnv();
-          const status = await getCliStatus(dataRoot, env, { checkLatest: false });
-          send(res, 200, { ok: true, status });
+          if (cliOpInFlight) {
+            error(res, 409, 'busy', '已有 CLI 更新或回滚任务正在进行');
+            return true;
+          }
+          cliOpInFlight = true;
+          try {
+            // Shut down warm acp:agy sessions/pool before swapping the binary.
+            await getHub?.()?.closeAll?.('acp:agy').catch(() => {});
+            await rollbackAgyBinary();
+            const env = await getEnv();
+            const status = await getCliStatus(dataRoot, env, { checkLatest: false });
+            send(res, 200, { ok: true, status });
+          } finally {
+            cliOpInFlight = false;
+          }
           return true;
         }
 
@@ -1436,8 +1752,12 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
             error(res, 400, 'bad-request', '缺少 backend 参数');
             return true;
           }
+          const dataDir = resolveContextDataDir(dataRoot, backend);
+          if (!dataDir) {
+            error(res, 400, 'bad-request', '非法的 backend 参数');
+            return true;
+          }
           const env = await getEnv();
-          const dataDir = join(dataRoot, 'backends', backend.replace(/[^A-Za-z0-9._-]/g, '-'));
           send(res, 200, getAgentContextConfig(dataRoot, backend, { dataDir, env }));
           return true;
         }
@@ -1448,8 +1768,12 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
             error(res, 400, 'bad-request', '缺少 backend 参数');
             return true;
           }
+          const dataDir = resolveContextDataDir(dataRoot, backend);
+          if (!dataDir) {
+            error(res, 400, 'bad-request', '非法的 backend 参数');
+            return true;
+          }
           const env = await getEnv();
-          const dataDir = join(dataRoot, 'backends', backend.replace(/[^A-Za-z0-9._-]/g, '-'));
           const config = updateAgentContextConfig(dataRoot, backend, body, { dataDir, env });
           let restarted = 0;
           if (body.restartSessions === true && getHub?.()) {
@@ -1462,7 +1786,9 @@ export function createAgentBoxOpsRoutes({ dataRoot, getHub, send, readJson, erro
 
         return false;
       } catch (err) {
-        error(res, 500, 'agentbox-ops-error', err?.message || '操作执行失败');
+        const status = err?.status === 400 || err?.status === 409 || err?.status === 413 ? err.status : 500;
+        const code = err?.code || (status === 400 ? 'bad-request' : status === 409 ? 'busy' : 'agentbox-ops-error');
+        error(res, status, code, err?.message || '操作执行失败');
         return true;
       }
     },

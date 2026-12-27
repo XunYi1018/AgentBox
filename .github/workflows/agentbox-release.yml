@@ -99,6 +99,9 @@ jobs:
       - name: Build native ARM64 C helpers (rootlaunch / hostbridge / ptyhelper)
         run: bash runtime/native/build-native.sh
 
+      - name: Build libtawcroot.so (opt-in tawcroot launcher)
+        run: python3 -I runtime/tawcroot/build.py --ndk "$ANDROID_NDK_HOME"
+
       - name: Cache Debian Slim base & Termux downloads
         uses: actions/cache@v4
         with:
@@ -146,7 +149,7 @@ jobs:
           flutter build apk --release --flavor arm64 --target-platform android-arm64 \
             --build-name="${{ steps.ver.outputs.name }}" \
             --build-number="${{ steps.ver.outputs.code }}" \
-            --dart-define="DSH_APP_VERSION=${{ steps.ver.outputs.name }}+1" \
+            --dart-define="DSH_APP_VERSION=${{ steps.ver.outputs.name }}+${{ steps.ver.outputs.code }}" \
             --dart-define="AGENTBOX_UPDATE_REPO=${{ github.repository }}"
 
       - name: Prepare release assets (APK, SHA256SUMS, update.json)
@@ -158,6 +161,7 @@ jobs:
           VC="${{ steps.ver.outputs.code }}"
           APK_NAME="agentbox-${VER}-arm64.apk"
           cp "app/build/app/outputs/flutter-apk/app-arm64-release.apk" "dist/${APK_NAME}"
+          python3 -I tooling/check_apk_jni.py "dist/${APK_NAME}"
           (cd dist && sha256sum "${APK_NAME}" > SHA256SUMS)
           SHA="$(awk '{print $1}' dist/SHA256SUMS)"
           SIZE="$(stat -c%s "dist/${APK_NAME}")"

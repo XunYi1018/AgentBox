@@ -127,6 +127,7 @@ class _AgentUsageLedgerCardState extends ConsumerState<AgentUsageLedgerCard> {
     setState(() => _resetting = true);
     try {
       await connection.client.resetAgentUsageStats();
+      if (!mounted) return;
       ref.invalidate(agentUsageStatsProvider);
     } catch (err) {
       if (mounted) {

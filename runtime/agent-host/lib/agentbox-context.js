@@ -20,7 +20,8 @@
 //    `session/set_config_option`，新会话启动时在 `hub.js` 自动应用主机级默认档位偏好。
 // 5. Claude Code (claude) / Codex (codex)：支持 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` 与
 //    `~/.codex/config.toml` 顶层上下文/压缩参数调节。
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -78,15 +79,30 @@ const DSH_SUPPORTED_PI_APIS = new Set([
   'mistral-conversations',
 ]);
 
+const SAFE_MODEL_KEY_RE = /^[A-Za-z0-9._:@/-]{1,128}$/;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertSafeModelKey(value, label) {
+  if (typeof value !== 'string' || UNSAFE_KEYS.has(value) || !SAFE_MODEL_KEY_RE.test(value)) {
+    throw new Error(`非法的 ${label} 标识`);
+  }
+  return value;
+}
+
 function userHome(overrideHome) {
   return overrideHome || process.env.HOME || homedir();
 }
 
 function writeFileAtomicSync(filePath, content, { mode = 0o600 } = {}) {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, content, { encoding: 'utf8', mode });
-  renameSync(tmp, filePath);
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, content, { encoding: 'utf8', mode });
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
 }
 
 function yamlStr(value) {
@@ -493,12 +509,13 @@ export function updateDshModelContextWindow({ provider, modelId, contextWindow, 
     return readDshContextModels({ homeDir });
   }
   const providers = readDshPiAiProviders({ homeDir });
-  const targetProvider = providers[provider];
+  const safeProvider = assertSafeModelKey(provider, 'provider');
+  const targetProvider = Object.hasOwn(providers, safeProvider) ? providers[safeProvider] : undefined;
   if (!targetProvider || !Array.isArray(targetProvider.models)) {
-    throw new Error(`未在 DSH llm-pi-ai 配置中找到渠道 ${provider}`);
+    throw new Error(`未在 DSH llm-pi-ai 配置中找到渠道 ${safeProvider}`);
   }
   const targetModel = targetProvider.models.find(m => m && m.id === modelId);
-  if (!targetModel) throw new Error(`未在 DSH 渠道 ${provider} 中找到模型 ${modelId}`);
+  if (!targetModel) throw new Error(`未在 DSH 渠道 ${safeProvider} 中找到模型 ${modelId}`);
   targetModel.contextWindow = win;
   writeDshPiAiProviders(providers, { homeDir });
   ensureDshAcpDefaults({ homeDir });
@@ -911,16 +928,21 @@ export function readPiContextModels({ homeDir } = {}) {
 
 /** 原子更新 `~/.pi/agent/models.json` 中指定模型的 `contextWindow`（支持自定义模型与内置 `modelOverrides`）。 */
 export function updatePiModelContextWindow({ provider, modelId, contextWindow, homeDir }) {
+  const safeProvider = assertSafeModelKey(provider, 'provider');
+  const safeModelId = assertSafeModelKey(modelId, 'modelId');
   const win = Math.round(Number(contextWindow));
   if (!Number.isFinite(win) || win < 8_192 || win > 10_000_000) {
     throw new Error('Pi 模型上下文长度需在 8K ~ 10M 之间');
   }
   const file = piModelsPath(homeDir);
-  const data = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { providers: {} };
-  data.providers ??= {};
-  const targetProvider = data.providers[provider];
+  const parsed = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { providers: {} };
+  const data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { providers: {} };
+  if (!data.providers || typeof data.providers !== 'object' || Array.isArray(data.providers)) {
+    data.providers = {};
+  }
+  const targetProvider = Object.hasOwn(data.providers, safeProvider) ? data.providers[safeProvider] : undefined;
   if (targetProvider && Array.isArray(targetProvider.models)) {
-    const targetModel = targetProvider.models.find(m => m && m.id === modelId);
+    const targetModel = targetProvider.models.find(m => m && m.id === safeModelId);
     if (targetModel) {
       targetModel.contextWindow = win;
       writeFileAtomicSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
@@ -928,10 +950,19 @@ export function updatePiModelContextWindow({ provider, modelId, contextWindow, h
     }
   }
   // 支持通过官方 `modelOverrides` 覆盖内置 provider 模型
-  data.providers[provider] ??= {};
-  data.providers[provider].modelOverrides ??= {};
-  data.providers[provider].modelOverrides[modelId] = {
-    ...(data.providers[provider].modelOverrides[modelId] ?? {}),
+  const providerObj = Object.hasOwn(data.providers, safeProvider) && data.providers[safeProvider] && typeof data.providers[safeProvider] === 'object'
+    ? data.providers[safeProvider]
+    : {};
+  data.providers[safeProvider] = providerObj;
+  const overrides = providerObj.modelOverrides && typeof providerObj.modelOverrides === 'object' && !Array.isArray(providerObj.modelOverrides)
+    ? providerObj.modelOverrides
+    : {};
+  providerObj.modelOverrides = overrides;
+  const existingOverride = Object.hasOwn(overrides, safeModelId) && overrides[safeModelId] && typeof overrides[safeModelId] === 'object'
+    ? overrides[safeModelId]
+    : {};
+  overrides[safeModelId] = {
+    ...existingOverride,
     contextWindow: win,
   };
   writeFileAtomicSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });

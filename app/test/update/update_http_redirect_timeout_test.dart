@@ -221,4 +221,163 @@ void main() {
       await target.close();
     }
   });
+
+  test('refuses HTTPS to HTTP redirect downgrade without following the target', () async {
+    final requested = <Uri>[];
+    final overrides = _ScriptedRedirectHttp((url) {
+      requested.add(url);
+      return (status: HttpStatus.found, location: 'http://127.0.0.1/downgraded.apk');
+    });
+    await HttpOverrides.runWithHttpOverrides(() async {
+      await expectLater(
+        IoUpdateHttp().get(Uri.parse('https://updates.example.com/start'), timeout: _watchdog),
+        throwsA(
+          isA<HttpException>().having((e) => e.message, 'message', contains('downgrade')),
+        ),
+      );
+    }, overrides);
+    expect(requested, [Uri.parse('https://updates.example.com/start')]);
+    expect(overrides.forceClosed, isTrue);
+  });
+
+  test('refuses redirect chains exceeding max hops', () async {
+    var count = 0;
+    final overrides = _ScriptedRedirectHttp((url) {
+      count++;
+      return (status: HttpStatus.found, location: 'https://updates.example.com/hop/$count');
+    });
+    await HttpOverrides.runWithHttpOverrides(() async {
+      await expectLater(
+        IoUpdateHttp().get(Uri.parse('https://updates.example.com/start'), timeout: _watchdog),
+        throwsA(
+          isA<HttpException>().having((e) => e.message, 'message', contains('Too many redirects')),
+        ),
+      );
+    }, overrides);
+    expect(count, 6);
+    expect(overrides.forceClosed, isTrue);
+  });
+
+  test('strips Authorization header on cross-origin redirect', () async {
+    final origin = await _Loopback.open();
+    final seenAuth = <String?>[];
+    final target = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    target.listen((req) {
+      seenAuth.add(req.headers.value(HttpHeaders.authorizationHeader));
+      req.response.write('ok');
+      unawaited(req.response.close());
+    });
+    origin.redirectTo = Uri.parse('http://127.0.0.1:${target.port}/final');
+    try {
+      final res = await IoUpdateHttp().get(
+        origin.url('/start'),
+        headers: const {'Authorization': 'Bearer secret-token'},
+        timeout: _watchdog,
+      );
+      expect(res.status, HttpStatus.ok);
+      expect(await res.text(timeout: _watchdog), 'ok');
+      expect(seenAuth, [null]);
+    } finally {
+      await origin.close();
+      await target.close(force: true);
+    }
+  });
+}
+
+class _ScriptedRedirectHttp extends HttpOverrides {
+  _ScriptedRedirectHttp(this.respond);
+  final ({int status, String location}) Function(Uri url) respond;
+  bool forceClosed = false;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => _ScriptedClient(this);
+}
+
+class _ScriptedClient implements HttpClient {
+  _ScriptedClient(this.owner);
+  final _ScriptedRedirectHttp owner;
+
+  @override
+  Duration? connectionTimeout;
+  @override
+  Duration idleTimeout = const Duration(seconds: 15);
+  @override
+  String? userAgent;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async => _ScriptedRequest(url, owner.respond(url));
+
+  @override
+  void close({bool force = false}) {
+    if (force) owner.forceClosed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ScriptedRequest implements HttpClientRequest {
+  _ScriptedRequest(this.uri, this.reply);
+  @override
+  final Uri uri;
+  final ({int status, String location}) reply;
+  @override
+  bool followRedirects = true;
+  @override
+  final HttpHeaders headers = _ScriptedHeaders();
+
+  @override
+  Future<HttpClientResponse> close() async => _ScriptedResponse(reply.status, reply.location);
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ScriptedHeaders implements HttpHeaders {
+  final _values = <String, List<String>>{};
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    _values[name.toLowerCase()] = [value.toString()];
+  }
+
+  @override
+  String? value(String name) => _values[name.toLowerCase()]?.firstOrNull;
+
+  @override
+  void forEach(void Function(String name, List<String> values) action) => _values.forEach(action);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ScriptedResponse extends Stream<List<int>> implements HttpClientResponse {
+  _ScriptedResponse(this.statusCode, String location)
+    : headers = _ScriptedHeaders()..set(HttpHeaders.locationHeader, location);
+
+  @override
+  final int statusCode;
+  @override
+  final HttpHeaders headers;
+  @override
+  int get contentLength => 0;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => const Stream<List<int>>.empty().listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

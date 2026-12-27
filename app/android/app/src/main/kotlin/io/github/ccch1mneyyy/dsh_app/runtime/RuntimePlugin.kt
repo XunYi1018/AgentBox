@@ -289,22 +289,25 @@ class RuntimePlugin :
             "probeRoot" -> ensureController().probeRoot { result.success(it) }
             "privilegedGrantStatus" -> {
                 Thread({
-                    val data = PrivilegedGrantManager.status(appContext)
-                    main.post { result.success(data) }
+                    runCatching { PrivilegedGrantManager.status(appContext) }
+                        .onSuccess { data -> main.post { result.success(data) } }
+                        .onFailure { e -> main.post { result.error("privileged_status_failed", e.message, null) } }
                 }, "agentbox-priv-status").apply { isDaemon = true; start() }
             }
             "requestShizukuPermission" -> {
                 Thread({
-                    val data = PrivilegedGrantManager.requestShizukuPermission(appContext)
-                    main.post { result.success(data) }
+                    runCatching { PrivilegedGrantManager.requestShizukuPermission(appContext) }
+                        .onSuccess { data -> main.post { result.success(data) } }
+                        .onFailure { e -> main.post { result.error("shizuku_permission_failed", e.message, null) } }
                 }, "agentbox-shizuku-perm").apply { isDaemon = true; start() }
             }
             "grantAllPermissions" -> {
                 val channel = call.argument<String>("channel") ?: "auto"
                 val includeA11y = call.argument<Boolean>("includeAccessibility") != false
                 Thread({
-                    val data = PrivilegedGrantManager.grantAll(appContext, channel, includeA11y)
-                    main.post { result.success(data) }
+                    runCatching { PrivilegedGrantManager.grantAll(appContext, channel, includeA11y) }
+                        .onSuccess { data -> main.post { result.success(data) } }
+                        .onFailure { e -> main.post { result.error("privileged_grant_failed", e.message, null) } }
                 }, "agentbox-priv-grant").apply { isDaemon = true; start() }
             }
             "setRootMode" -> {
@@ -312,7 +315,7 @@ class RuntimePlugin :
                     ensureController().setRootMode(call.argument<Boolean>("enabled") == true)
                     result.success(null)
                 } catch (error: IllegalStateException) {
-                    result.error("root_mode_unavailable", error.message, null)
+                    result.error(runtimeErrorCode(error, "root_mode_unavailable"), error.message, null)
                 }
             }
             "setHostBridge" -> {
@@ -341,20 +344,32 @@ class RuntimePlugin :
             "getHostSecurityState" -> {
                 val limit = (call.argument<Int>("limit") ?: 120).coerceIn(10, 300)
                 Thread({
-                    val data = HostExecBridge.readSecurityState(appContext, limit)
-                    main.post { result.success(data) }
+                    runCatching { HostExecBridge.readSecurityState(appContext, limit) }
+                        .onSuccess { data -> main.post { result.success(data) } }
+                        .onFailure { e -> main.post { result.error("host_security_state_failed", e.message, null) } }
                 }, "agentbox-host-audit").apply { isDaemon = true; start() }
             }
             "setHostGuard" -> {
                 val enabled = call.argument<Boolean>("enabled") != false
                 val rules = (call.argument<List<*>>("customDenyRules") ?: emptyList<Any>()).mapNotNull { it?.toString() }
-                runCatching { HostExecBridge.writeGuardConfig(appContext, enabled, rules) }
-                    .onSuccess { result.success(HostExecBridge.readSecurityState(appContext)) }
-                    .onFailure { result.error("guard_write_failed", it.message, null) }
+                Thread({
+                    runCatching {
+                        HostExecBridge.writeGuardConfig(appContext, enabled, rules)
+                        HostExecBridge.readSecurityState(appContext)
+                    }
+                        .onSuccess { data -> main.post { result.success(data) } }
+                        .onFailure { e -> main.post { result.error("guard_write_failed", e.message, null) } }
+                }, "agentbox-host-guard").apply { isDaemon = true; start() }
             }
             "clearHostAudit" -> {
-                HostExecBridge.clearAudit(appContext)
-                result.success(HostExecBridge.readSecurityState(appContext))
+                Thread({
+                    runCatching {
+                        HostExecBridge.clearAudit(appContext)
+                        HostExecBridge.readSecurityState(appContext)
+                    }
+                        .onSuccess { data -> main.post { result.success(data) } }
+                        .onFailure { e -> main.post { result.error("audit_clear_failed", e.message, null) } }
+                }, "agentbox-host-audit-clear").apply { isDaemon = true; start() }
             }
             "importRootfs" -> {
                 val source = call.argument<String>("source") ?: call.argument<String>("srcPath")

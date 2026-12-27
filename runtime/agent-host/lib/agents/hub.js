@@ -239,6 +239,7 @@ export class AgentHub {
   #disposed = false;
   #peers; // how its sessions talk to each other, when the host lets them
   #peerServer;
+  #allowPeerMcp;
   #peerDefaults; // what sessions opened for each other start with
   #dshAgent = false; // DSH takes part as an agent process of its own
   #neighbours;
@@ -262,7 +263,7 @@ export class AgentHub {
    * `mcpServers(cwd, key)`: MCP servers a session opened in `cwd` gets (ask_dsh); `key` survives reopening it in this hub.
    * `peers`: its sessions may talk to each other, and to those of these further drivers (peers.js).
    */
-  constructor({ dataRoot, logger, appVersion, maxLive, idleMs, installTimeoutMs, load, gatewayFactory, mcpServers, onSessionEvent, peers, cliEnv, wslScanner } = {}) {
+  constructor({ dataRoot, logger, appVersion, maxLive, idleMs, installTimeoutMs, load, gatewayFactory, mcpServers, onSessionEvent, peers, allowPeerMcp, cliEnv, wslScanner } = {}) {
     // Native phone launchers set these paths; an observer's platform cannot identify this host.
     this.#phone = Boolean(process.env.DSH_GO_RUNTIME_ROOT?.trim() || process.env.DSH_GO_OHOS_NATIVE_LIBRARY_DIR?.trim());
     // Phone launchers run inside the OS app sandbox, even when parent Node has a non-root UID
@@ -292,6 +293,7 @@ export class AgentHub {
     this.#gatewayFactory = gatewayFactory ?? (() => import('./gateway.js'));
     this.#mcpServers = mcpServers;
     this.#onSessionEvent = typeof onSessionEvent === 'function' ? onSessionEvent : undefined;
+    this.#allowPeerMcp = typeof allowPeerMcp === 'function' ? allowPeerMcp : () => allowPeerMcp !== false;
     if (peers) {
       this.#peers = new Peers([this.#driver(), ...peers], { logger });
       this.#peerDefaults = new PeerDefaults(dataRoot);
@@ -1166,8 +1168,11 @@ export class AgentHub {
     if (!backend || !installationOf(backendId, module, version)) throw new AgentError('unsupported', `${backendId} has nothing to install`);
     if (this.#disposed) throw new AgentError('disposed', 'agent hub is closed');
     let job = this.#installing.get(backendId);
+    if (job && job.kind !== 'install') {
+      throw new AgentError('busy', `${backendId} already has a package operation in progress`);
+    }
     if (!job) {
-      job = { listeners: new Set(), progress: undefined };
+      job = { kind: 'install', listeners: new Set(), progress: undefined };
       this.#installing.set(backendId, job);
       job.promise = this.#installBackend(backend, module, job, version).finally(() => {
         this.#invalidateDetection(backendId);
@@ -1214,11 +1219,11 @@ export class AgentHub {
     if (this.#disposed) throw new AgentError('disposed', 'agent hub is closed');
     let job = this.#installing.get(backendId);
     if (job) throw new AgentError('busy', `${backendId} already has a package operation in progress`);
-    job = { listeners: new Set(), progress: undefined };
+    job = { kind: 'uninstall', listeners: new Set(), progress: undefined };
     this.#installing.set(backendId, job);
     if (onProgress) job.listeners.add(onProgress);
-    const envSnapshot = await this.#cliEnv.resolve().catch(() => undefined);
-    try {
+    job.promise = (async () => {
+      const envSnapshot = await this.#cliEnv.resolve().catch(() => undefined);
       await this.closeAll(backendId).catch(() => {});
       const result = await uninstallAgent(backendId, module, this.#dataRoot, {
         env: envSnapshot?.env,
@@ -1233,10 +1238,11 @@ export class AgentHub {
       this.#invalidateDetection(backendId);
       this.#catalogs.delete(backendId);
       return result;
-    } finally {
+    })().finally(() => {
       job.listeners.delete(onProgress);
       this.#installing.delete(backendId);
-    }
+    });
+    return job.promise;
   }
 
   /** 检查一个或全部受管 Agent 的远端最新版本。 */
@@ -1404,7 +1410,9 @@ export class AgentHub {
     }
     const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? process.cwd();
     const mcpKey = this.#mcpKeys.get(requestedKey) ?? randomUUID();
-    const own = await this.#mcpServers?.(cwd, mcpKey, backendId), lent = await this.#peerServer?.lend();
+    const own = await this.#mcpServers?.(cwd, mcpKey, backendId);
+    const canPeer = this.#peerServer && (await Promise.resolve(this.#allowPeerMcp(backendId, cwd, mcpKey)));
+    const lent = canPeer ? await this.#peerServer.lend() : undefined;
     const servers = lent ? [...own ?? [], lent.server] : own;
     await this.#cliPaths.all().catch(() => {});
     const envSnapshot = await this.#cliEnv.resolve().catch(() => undefined);
@@ -1417,6 +1425,10 @@ export class AgentHub {
     const ephemeralPrefs = persistPrefs === false && backendId === 'codex'
       ? this.#sessionOnlyCodexPrefs(backendId)
       : undefined;
+    if (this.#disposed) {
+      lent?.end();
+      throw new AgentError('disposed', 'agent hub is closed');
+    }
     let session;
     try {
       const host = this.#host(backendId, cwd, locale, servers, { envSnapshot });
@@ -2212,7 +2224,7 @@ export class AgentHub {
           new Promise(resolve => { probeTimer = setTimeout(resolve, 5_000); probeTimer.unref?.(); }),
         ]).finally(() => clearTimeout(probeTimer))
       : undefined;
-    await Promise.all([this.#opening, this.#channelOps, ...this.#prefsOps.values(), this.#settings.pending, this.#titles.pending, this.#digests.pending, this.#cliPaths.pending, this.#sessionModes.pending, this.#peerDefaults?.pending, probeGrace, ...[...this.#installing.values()].map(job => job.promise.catch(() => {})), this.#login.dispose(), ...[...this.#live.keys()].map(key => this.close(key))]);
+    await Promise.all([this.#opening, this.#channelOps, ...this.#prefsOps.values(), this.#settings.pending, this.#titles.pending, this.#digests.pending, this.#cliPaths.pending, this.#sessionModes.pending, this.#peerDefaults?.pending, probeGrace, ...[...this.#installing.values()].map(job => job.promise?.catch(() => {})), this.#login.dispose(), ...[...this.#live.keys()].map(key => this.close(key))]);
     await Promise.all(this.#closing);
     await this.#acpPool.dispose();
     await this.#gateway?.close().catch(() => {});

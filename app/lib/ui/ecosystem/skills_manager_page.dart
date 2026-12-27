@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../state/agent_backend_state.dart';
-import '../../state/connection_state.dart';
 import '../common/app_dialog.dart';
 import '../common/empty_view.dart';
 import '../shell/page_frame.dart';
@@ -51,7 +50,7 @@ class _SkillsManagerPageState extends ConsumerState<SkillsManagerPage> {
   }
 
   Future<void> _load() async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null) {
       if (mounted) {
         setState(() {
@@ -86,7 +85,7 @@ class _SkillsManagerPageState extends ConsumerState<SkillsManagerPage> {
   }
 
   Future<void> _toggleEnabled(EcosystemSkill skill, bool enabled) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
     setState(() => _busy = true);
     try {
@@ -113,7 +112,7 @@ class _SkillsManagerPageState extends ConsumerState<SkillsManagerPage> {
   }
 
   Future<void> _toggleLazy(EcosystemSkill skill, bool lazy) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
     setState(() => _busy = true);
     try {
@@ -132,7 +131,7 @@ class _SkillsManagerPageState extends ConsumerState<SkillsManagerPage> {
   }
 
   Future<void> _delete(EcosystemSkill skill) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy || !skill.removable) return;
     final ok = await showAppDialog<bool>(
       context: context,
@@ -165,9 +164,8 @@ class _SkillsManagerPageState extends ConsumerState<SkillsManagerPage> {
   }
 
   Future<void> _openEditor({EcosystemSkill? existing}) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
-    final readOnly = existing != null && !existing.editable;
     final scopes = _snapshot?.scopes ??
         const [
           EcosystemSkillScope(id: 'acp:agy', label: 'Antigravity', dir: ''),
@@ -177,147 +175,41 @@ class _SkillsManagerPageState extends ConsumerState<SkillsManagerPage> {
           EcosystemSkillScope(id: 'acp:pi', label: 'Pi Agent', dir: ''),
         ];
     final activeBackend = ref.read(activeAgentBackendProvider);
-    var scope = existing?.scope ??
+    final initialScope = existing?.scope ??
         (_scope != 'all'
             ? _scope
             : (activeBackend != null && scopes.any((s) => s.id == activeBackend) ? activeBackend : 'shared'));
-    var enabled = existing?.enabled ?? true;
-    var lazy = existing?.lazy ?? true;
-    final slugCtrl = TextEditingController(text: existing?.slug ?? '');
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final descCtrl = TextEditingController(text: existing?.description ?? '');
-    final bodyCtrl = TextEditingController(text: existing?.body ?? '');
 
-    final saved = await showAppDialog<bool>(
+    final result = await showAppDialog<_SkillDraft>(
       context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (dialog, setDialogState) => AlertDialog(
-          title: Text(
-            existing == null
-                ? '新建 Skill'
-                : (readOnly ? '查看 Skill（${existing.originLabel}）' : '编辑 Skill'),
-          ),
-          scrollable: true,
-          content: SizedBox(
-            width: 480,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: scopes.any((s) => s.id == scope) ? scope : scopes.first.id,
-                  decoration: const InputDecoration(labelText: '所属目录 / Agent', border: OutlineInputBorder()),
-                  items: [
-                    for (final s in scopes) DropdownMenuItem(value: s.id, child: Text(s.label)),
-                  ],
-                  onChanged: existing == null ? (v) => setDialogState(() => scope = v ?? scope) : null,
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: nameCtrl,
-                  readOnly: readOnly,
-                  decoration: const InputDecoration(
-                    labelText: '名称',
-                    hintText: '例如 code-review-helper',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: slugCtrl,
-                  enabled: existing == null,
-                  decoration: const InputDecoration(
-                    labelText: '目录标识（留空自动生成）',
-                    hintText: '仅字母数字与连字符',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: descCtrl,
-                  readOnly: readOnly,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: '触发描述 (description)',
-                    hintText: '说明何时触发此 Skill',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                if (!readOnly) ...[
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('启用 Skill'),
-                    value: enabled,
-                    onChanged: (v) => setDialogState(() => enabled = v),
-                  ),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('惰性加载 (Lazy)'),
-                    subtitle: const Text('开启后仅在匹配需求时按需读取正文，减少常驻上下文占用'),
-                    value: lazy,
-                    onChanged: (v) => setDialogState(() => lazy = v),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                TextField(
-                  controller: bodyCtrl,
-                  readOnly: readOnly,
-                  minLines: 6,
-                  maxLines: 14,
-                  style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12.5),
-                  decoration: const InputDecoration(
-                    labelText: 'SKILL.md 指令正文',
-                    alignLabelWithHint: true,
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(readOnly ? '关闭' : '取消')),
-            if (!readOnly)
-              FilledButton(
-                onPressed: () {
-                  if (nameCtrl.text.trim().isEmpty && slugCtrl.text.trim().isEmpty) return;
-                  Navigator.pop(dialog, true);
-                },
-                child: const Text('保存'),
-              ),
-          ],
-        ),
+      builder: (_) => _SkillEditorDialog(
+        existing: existing,
+        scopes: scopes,
+        initialScope: initialScope,
       ),
     );
-
-    if (saved == true && mounted) {
-      setState(() => _busy = true);
-      try {
-        final snap = await conn.client.saveEcosystemSkill(
-          scope: scope,
-          slug: slugCtrl.text.trim().isNotEmpty ? slugCtrl.text.trim() : nameCtrl.text.trim(),
-          name: nameCtrl.text.trim().isNotEmpty ? nameCtrl.text.trim() : slugCtrl.text.trim(),
-          description: descCtrl.text.trim(),
-          content: bodyCtrl.text,
-          enabled: enabled,
-          lazy: lazy,
-          origin: existing?.origin ?? 'user',
-        );
-        if (mounted) {
-          setState(() => _snapshot = snap);
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Skill 已保存')));
-        }
-      } on Object catch (err) {
-        if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('保存失败：$err')));
-      } finally {
-        if (mounted) setState(() => _busy = false);
+    if (result == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final snap = await conn.client.saveEcosystemSkill(
+        scope: result.scope,
+        slug: result.slug,
+        name: result.name,
+        description: result.description,
+        content: result.content,
+        enabled: result.enabled,
+        lazy: result.lazy,
+        origin: existing?.origin ?? 'user',
+      );
+      if (mounted) {
+        setState(() => _snapshot = snap);
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Skill 已保存')));
       }
+    } on Object catch (err) {
+      if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('保存失败：$err')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-
-    slugCtrl.dispose();
-    nameCtrl.dispose();
-    descCtrl.dispose();
-    bodyCtrl.dispose();
   }
 
   @override
@@ -607,6 +499,172 @@ class _TagPill extends StatelessWidget {
           color: accent ? scheme.onPrimaryContainer : null,
         ),
       ),
+    );
+  }
+}
+
+typedef _SkillDraft = ({
+  String scope,
+  String slug,
+  String name,
+  String description,
+  String content,
+  bool enabled,
+  bool lazy,
+});
+
+class _SkillEditorDialog extends StatefulWidget {
+  const _SkillEditorDialog({
+    required this.existing,
+    required this.scopes,
+    required this.initialScope,
+  });
+
+  final EcosystemSkill? existing;
+  final List<EcosystemSkillScope> scopes;
+  final String initialScope;
+
+  @override
+  State<_SkillEditorDialog> createState() => _SkillEditorDialogState();
+}
+
+class _SkillEditorDialogState extends State<_SkillEditorDialog> {
+  late String _scope;
+  late bool _enabled;
+  late bool _lazy;
+  late final TextEditingController _slugCtrl;
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _descCtrl;
+  late final TextEditingController _bodyCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existing;
+    _scope = widget.initialScope;
+    _enabled = existing?.enabled ?? true;
+    _lazy = existing?.lazy ?? true;
+    _slugCtrl = TextEditingController(text: existing?.slug ?? '');
+    _nameCtrl = TextEditingController(text: existing?.name ?? '');
+    _descCtrl = TextEditingController(text: existing?.description ?? '');
+    _bodyCtrl = TextEditingController(text: existing?.body ?? '');
+  }
+
+  @override
+  void dispose() {
+    _slugCtrl.dispose();
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    _bodyCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _nameCtrl.text.trim();
+    final slug = _slugCtrl.text.trim();
+    if (name.isEmpty && slug.isEmpty) return;
+    Navigator.pop<_SkillDraft>(context, (
+      scope: _scope,
+      slug: slug.isNotEmpty ? slug : name,
+      name: name.isNotEmpty ? name : slug,
+      description: _descCtrl.text.trim(),
+      content: _bodyCtrl.text,
+      enabled: _enabled,
+      lazy: _lazy,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final existing = widget.existing;
+    final readOnly = existing != null && !existing.editable;
+    final scopes = widget.scopes;
+    return AlertDialog(
+      title: Text(
+        existing == null ? '新建 Skill' : (readOnly ? '查看 Skill（${existing.originLabel}）' : '编辑 Skill'),
+      ),
+      scrollable: true,
+      content: SizedBox(
+        width: 480,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: scopes.any((s) => s.id == _scope) ? _scope : scopes.first.id,
+              decoration: const InputDecoration(labelText: '所属目录 / Agent', border: OutlineInputBorder()),
+              items: [
+                for (final s in scopes) DropdownMenuItem(value: s.id, child: Text(s.label)),
+              ],
+              onChanged: existing == null ? (v) => setState(() => _scope = v ?? _scope) : null,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nameCtrl,
+              readOnly: readOnly,
+              decoration: const InputDecoration(
+                labelText: '名称',
+                hintText: '例如 code-review-helper',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _slugCtrl,
+              enabled: existing == null,
+              decoration: const InputDecoration(
+                labelText: '目录标识（留空自动生成）',
+                hintText: '仅字母数字与连字符',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _descCtrl,
+              readOnly: readOnly,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: '触发描述 (description)',
+                hintText: '说明何时触发此 Skill',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (!readOnly) ...[
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('启用 Skill'),
+                value: _enabled,
+                onChanged: (v) => setState(() => _enabled = v),
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('惰性加载 (Lazy)'),
+                subtitle: const Text('开启后仅在匹配需求时按需读取正文，减少常驻上下文占用'),
+                value: _lazy,
+                onChanged: (v) => setState(() => _lazy = v),
+              ),
+              const SizedBox(height: 8),
+            ],
+            TextField(
+              controller: _bodyCtrl,
+              readOnly: readOnly,
+              minLines: 6,
+              maxLines: 14,
+              style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12.5),
+              decoration: const InputDecoration(
+                labelText: 'SKILL.md 指令正文',
+                alignLabelWithHint: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: Text(readOnly ? '关闭' : '取消')),
+        if (!readOnly) FilledButton(onPressed: _submit, child: const Text('保存')),
+      ],
     );
   }
 }

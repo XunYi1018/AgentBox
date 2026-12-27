@@ -10,7 +10,7 @@ import { join } from 'node:path';
 
 const SESSION_SCHEME = 'dsh-session:';
 // Matches `@[escaped label](dsh-session:<base64url>)` — byte-compatible with references_api.dart.
-const SESSION_MENTION_RE = /@\[((?:\\.|[^\]\r\n])+)\]\(dsh-session:([A-Za-z0-9_-]+)\)/g;
+const SESSION_MENTION_RE = /@\[((?:\\.|[^\\\]\r\n])+)\]\(dsh-session:([A-Za-z0-9_-]+)\)/g;
 const MAX_MENTIONS_PER_PROMPT = 5;
 const MAX_MESSAGES_PER_DIGEST = 24;
 const MAX_CHARS_PER_MESSAGE = 1_200;

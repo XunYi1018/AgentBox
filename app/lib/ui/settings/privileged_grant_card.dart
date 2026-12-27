@@ -30,6 +30,7 @@ class _PrivilegedGrantCardState extends ConsumerState<PrivilegedGrantCard> {
   bool _loadingStatus = true;
   bool _busy = false;
   bool _includeAccessibility = true;
+  String? _statusError;
 
   @override
   void initState() {
@@ -39,11 +40,16 @@ class _PrivilegedGrantCardState extends ConsumerState<PrivilegedGrantCard> {
 
   Future<void> _refreshStatus() async {
     if (!mounted) return;
-    setState(() => _loadingStatus = true);
+    setState(() {
+      _loadingStatus = true;
+      _statusError = null;
+    });
     try {
       final s = await ref.read(runtimeBridgeProvider).privilegedGrantStatus();
       if (!mounted) return;
       setState(() => _status = s);
+    } on Object catch (e) {
+      if (mounted) setState(() => _statusError = '检测特权状态失败：$e');
     } finally {
       if (mounted) setState(() => _loadingStatus = false);
     }
@@ -77,6 +83,8 @@ class _PrivilegedGrantCardState extends ConsumerState<PrivilegedGrantCard> {
         };
         _snack(tip);
       }
+    } on Object catch (e) {
+      _snack('申请 Shizuku 授权失败：$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -254,6 +262,13 @@ class _PrivilegedGrantCardState extends ConsumerState<PrivilegedGrantCard> {
                       ),
                   ],
                 ),
+              if (_statusError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _statusError!,
+                  style: theme.textTheme.bodySmall?.copyWith(color: colors.danger),
+                ),
+              ],
               // 最近一次授权明细回执
               if (_lastResult != null) ...[
                 const SizedBox(height: 12),

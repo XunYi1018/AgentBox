@@ -28783,7 +28783,31 @@ class L10nKo extends L10n {
   String get skydiveSettings => '시스템 설정 조작 허용';
 
   @override
-  String get skydiveSettingsHint => '시스템 설정만 허용해요. 금융·보안 화면은 계속 보호돼요';
+  String get skydivePermissions => '제어 권한';
+
+  @override
+  String get skydivePermissionsHint => 'DSH Go, 시스템 설정, 권한 요청 등';
+
+  @override
+  String get skydiveLiveGrants => '자동으로 저장되며 다음 실시간 세션부터 적용됩니다';
+
+  @override
+  String get skydiveOwnAppHint => '대화를 읽고 설정을 변경하며 중지 및 확인 버튼을 누를 수 있습니다.';
+
+  @override
+  String get skydiveSystemUi => '시스템 권한 및 보안 화면';
+
+  @override
+  String get skydiveProtectedHint => '기본 보호 목록의 앱을 제어할 수 있어 금전적 손실이 발생할 수 있습니다. 직접 차단한 앱은 제외됩니다.';
+
+  @override
+  String get skydiveSecretsHint => '기본 화면 접근성 모드에서만 민감한 입력란에 문자를 입력할 수 있습니다.';
+
+  @override
+  String get skydiveAccessDisconnected => '접근성이 켜져 있지만 서비스가 아직 연결되지 않았습니다';
+
+  @override
+  String get skydiveSettingsHint => '설정 앱을 조작할 수 있습니다. 시스템 권한 요청은 별도로 허용해야 합니다.';
 
   @override
   String get skydiveContext => '스마트 화면 보조';
@@ -28795,7 +28819,34 @@ class L10nKo extends L10n {
   String get skydiveInitialApp => '백그라운드 화면에서 먼저 열 앱';
 
   @override
-  String get skydiveInitialAppHint => '예: com.android.settings';
+  String get skydiveInitialAppHint => '앱 검색 또는 패키지 이름 입력';
+
+  @override
+  String get skydivePickApp => '앱 선택';
+
+  @override
+  String get skydiveAppMissing => '앱을 찾을 수 없습니다. 다른 앱을 선택하세요.';
+
+  @override
+  String get skydiveAppLaunchFailed => '백그라운드 화면에서 앱을 열 수 없습니다. 다른 앱을 선택하거나 기본 화면을 사용하세요.';
+
+  @override
+  String get skydiveFloatingPreview => '플로팅 미리보기';
+
+  @override
+  String get skydivePreview => '백그라운드 화면 미리보기';
+
+  @override
+  String get skydivePreviewWaiting => '화면 대기 중…';
+
+  @override
+  String get skydivePreviewFailed => '미리보기를 표시할 수 없습니다. 백그라운드 세션은 계속 실행 중입니다.';
+
+  @override
+  String get skydiveAppNoResults => '앱을 찾을 수 없습니다. 전체 패키지 이름을 입력하고 Enter 키를 누르세요.';
+
+  @override
+  String get skydiveAppListFailed => '앱 목록을 불러올 수 없습니다. 전체 패키지 이름을 입력하고 Enter 키를 누르세요.';
 
   @override
   String get skydiveTest => '연결 테스트';
@@ -28826,7 +28877,7 @@ class L10nKo extends L10n {
   String get skydiveUnknownError => '알 수 없는 오류';
 
   @override
-  String get skydiveHintPlan => '요금제와 지역이 Skydive를 지원하는지 확인하세요.';
+  String get skydiveHintForbidden => '서버가 연결을 거부했습니다(403). 앱 버전, 계정 권한 또는 지역과 관련된 문제일 수 있습니다.';
 
   @override
   String get skydiveHintAuth => '로그인이 만료됐어요. 브라우저로 다시 로그인하세요.';
@@ -29273,6 +29324,9 @@ class L10nKo extends L10n {
 
   @override
   String get porchHiddenHint => '명함을 내리고 하트비트를 멈춰요. 다이어리는 그대로 남아요';
+
+  @override
+  String get porchMailPaused => '우편함이 일시 중지되어 연결과 방문을 할 수 없습니다. 명함은 계속 사용할 수 있습니다.';
 
   @override
   String get porchFailOffline => '수면에 연결할 수 없어요. 잠시 후 다시 시도해 주세요';

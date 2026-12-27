@@ -19,7 +19,7 @@ import { createCompatLlmRoutes } from './compat-llm.js';
 import { runAgentBoxMigrations } from './agentbox-migrations.js';
 import { createAgentBoxOpsRoutes } from './agentbox-ops.js';
 import { createAgentBoxWorkspaceRoutes } from './agentbox-workspaces.js';
-import { createAgentBoxMcpProvider, createEcosystemRoutes, wrapBuiltinMcpProvider } from './ecosystem.js';
+import { createAgentBoxMcpProvider, createEcosystemRoutes, isBuiltinMcpEnabled, wrapBuiltinMcpProvider } from './ecosystem.js';
 import { createTerminalRoutes, TERMINAL_WS_PATH } from './terminal.js';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -28,6 +28,15 @@ const GATEWAY_PATH = '/dsh-go/v1/gateway';
 const REMOTE_ACCOUNT_PATH = '/dsh-go/v1/remote-account';
 const DSH_PATH = '/dsh-go/v1/dsh';
 const COOKIE = 'dsh-go-agents-auth';
+
+class PayloadTooLargeError extends Error {
+  constructor(maxBytes) {
+    super(`request body exceeds ${maxBytes} bytes`);
+    this.name = 'PayloadTooLargeError';
+    this.code = 'payload-too-large';
+    this.status = 413;
+  }
+}
 
 function send(res, status, body) {
   const bytes = Buffer.from(JSON.stringify(body));
@@ -44,7 +53,10 @@ async function readJson(req, maxBytes = 4096) {
   let bytes = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if ((bytes += buffer.length) > maxBytes) return {};
+    if ((bytes += buffer.length) > maxBytes) {
+      req.resume?.();
+      throw new PayloadTooLargeError(maxBytes);
+    }
     chunks.push(buffer);
   }
   try { return Object(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { return {}; }
@@ -87,6 +99,10 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
     maxLive: 4,
     mcpServers,
     peers: [],
+    allowPeerMcp: async backendId => {
+      if (backendId === 'acp:agy') return false;
+      return isBuiltinMcpEnabled(dataRoot, 'peers');
+    },
     cliEnv,
     ...hubOptions,
   });
@@ -120,9 +136,13 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
   const dsh = createDsh({ dataRoot, cliEnv, ...dshOptions });
 
   const server = createServer((req, res) => {
-    void handle(req, res).catch(() => {
-      if (!res.headersSent) error(res, 500, 'failed', 'agent host request failed');
-      else res.destroy();
+    void handle(req, res).catch(err => {
+      if (res.headersSent) { res.destroy(); return; }
+      if (err?.status === 413 || err?.code === 'payload-too-large') {
+        error(res, 413, 'payload-too-large', err.message || 'request body too large');
+      } else {
+        error(res, 500, 'failed', 'agent host request failed');
+      }
     });
   });
 
@@ -152,8 +172,14 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
       return;
     }
     if (url.pathname === SERVICE_PATH) return service(req, res, url);
-    if (url.pathname === GATEWAY_PATH) return gateway.handle(req, res, url, { send, readJson, error });
-    if (url.pathname === REMOTE_ACCOUNT_PATH) return remote.handle(req, res, url, { send, readJson: r => readJson(r, 16384), error });
+    if (url.pathname === GATEWAY_PATH) {
+      if (!gateway) return error(res, 503, 'starting', 'agent host is starting');
+      return gateway.handle(req, res, url, { send, readJson, error });
+    }
+    if (url.pathname === REMOTE_ACCOUNT_PATH) {
+      if (!remote) return error(res, 503, 'starting', 'agent host is starting');
+      return remote.handle(req, res, url, { send, readJson: r => readJson(r, 16384), error });
+    }
     if (url.pathname === DSH_PATH) return dshRoute(req, res);
     if (await compatRoutes.handle(req, res, url.pathname, url)) return;
     if (await workspaceRoutes.handle(req, res, url.pathname, url)) return;
@@ -244,7 +270,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
     clearInterval(restarting);
     routes.dispose();
     terminalRoutes.dispose();
-    if (!restart) void opsRoutes.dispose().catch(() => {});
+    const opsStopped = !restart ? opsRoutes.dispose().catch(() => {}) : undefined;
     remote?.close();
     gateway?.close();
     const stopped = new Promise((resolve, reject) => server.close(failure => failure ? reject(failure) : resolve()));
@@ -253,7 +279,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
     forceClose.unref?.();
     // Stop host-managed `dsh web` only when this host owned the dataRoot and is not handing over on hot-restart.
     const dshStopped = !restart && release ? dsh.stop() : undefined;
-    try { await Promise.all([hub.dispose().finally(() => diagnosticLog.close()), stopped.finally(() => clearTimeout(forceClose)), dshStopped]); }
+    try { await Promise.all([hub.dispose().finally(() => diagnosticLog.close()), stopped.finally(() => clearTimeout(forceClose)), dshStopped, opsStopped]); }
     // Left in place for the one that takes over.
     finally {
       if (dshStopped) await dshStopped.catch(() => {});

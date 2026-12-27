@@ -2,7 +2,9 @@ package io.github.ccch1mneyyy.dsh_app.runtime
 
 import android.content.Context
 import android.os.Process as AndroidProcess
+import android.system.Os
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -20,6 +22,7 @@ class HostExecBridge(
 ) {
     val socketDir: File = File(context.filesDir, "runtime/host-bridge")
     val socketFile: File = File(socketDir, "bridge.sock")
+    val pidFile: File = pidFileOf(context)
     val auditFile: File = auditFileOf(context)
     val guardFile: File = guardFileOf(context)
 
@@ -37,6 +40,7 @@ class HostExecBridge(
         }
         socketDir.mkdirs()
         auditFile.parentFile?.mkdirs()
+        pidFile.parentFile?.mkdirs()
         ensureDefaultGuardFile(context)
         // 启动前先通过 Unix Socket 通知旧守护优雅退出（利用 SO_PEERCRED，无需二次拉起 su），避免残留孤儿进程
         sendShutdownSignal(bridgeBin)
@@ -48,6 +52,7 @@ class HostExecBridge(
             bridgeBin.canonicalPath,
             "server",
             "--socket", socketFile.canonicalPath,
+            "--pid-file", pidFile.absolutePath,
             "--allow-uid", allowUid.toString(),
             "--exec-uid", effectiveExecUid.toString(),
             "--rootfs", rootfs.canonicalPath,
@@ -96,7 +101,6 @@ class HostExecBridge(
         process = null
         ready = false
         val bridgeBin = File(context.applicationInfo.nativeLibraryDir, BRIDGE_LIB)
-        val pidFile = File("${socketFile.absolutePath}.pid")
         val savedPid = runCatching { pidFile.takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull() }.getOrNull()
         sendShutdownSignal(bridgeBin)
         var exited = p == null || !p.isAlive
@@ -130,21 +134,25 @@ class HostExecBridge(
         val pidsArg = pids.joinToString(" ")
         val script = buildString {
             append("for p in ").append(pidsArg).append("; do ")
+            append("if [ \"\$p\" = \"\$\$\" ] || [ \"\$p\" = \"\$PPID\" ]; then continue; fi; ")
             append("if [ -r \"/proc/\$p/cmdline\" ]; then ")
             append("c=\$(tr '\\0' ' ' < \"/proc/\$p/cmdline\" 2>/dev/null); ")
-            append("case \"\$c\" in *hostbridge*|*su*) kill -TERM \"\$p\" 2>/dev/null ;; esac; ")
+            append("case \"\$c\" in *libhostbridge.so*) kill -TERM \"\$p\" 2>/dev/null ;; esac; ")
             append("fi; done; ")
             append("sleep 0.2; ")
             append("for p in ").append(pidsArg).append("; do ")
+            append("if [ \"\$p\" = \"\$\$\" ] || [ \"\$p\" = \"\$PPID\" ]; then continue; fi; ")
             append("if [ -r \"/proc/\$p/cmdline\" ]; then ")
             append("c=\$(tr '\\0' ' ' < \"/proc/\$p/cmdline\" 2>/dev/null); ")
-            append("case \"\$c\" in *hostbridge*|*su*) kill -KILL \"\$p\" 2>/dev/null ;; esac; ")
+            append("case \"\$c\" in *libhostbridge.so*) kill -KILL \"\$p\" 2>/dev/null ;; esac; ")
             append("fi; done; ")
             // 同步清理历史上同一 socket 路径的无 pid 文件孤儿 hostbridge
             append("for f in /proc/[0-9]*/cmdline; do ")
+            append("op=\${f#/proc/}; op=\${op%/cmdline}; ")
+            append("if [ \"\$op\" = \"\$\$\" ] || [ \"\$op\" = \"\$PPID\" ]; then continue; fi; ")
             append("c=\$(tr '\\0' ' ' < \"\$f\" 2>/dev/null); ")
             append("case \"\$c\" in *libhostbridge.so*").append(RootChrootLaunch.shellQuote(sockPath)).append("*) ")
-            append("op=\${f#/proc/}; op=\${op%/cmdline}; kill -KILL \"\$op\" 2>/dev/null ;; esac; ")
+            append("kill -KILL \"\$op\" 2>/dev/null ;; esac; ")
             append("done")
         }
         runCatching {
@@ -177,6 +185,7 @@ class HostExecBridge(
         const val GUEST_MOUNT_DIR = "/run/agentbox-host"
         const val GUEST_SOCKET_PATH = "$GUEST_MOUNT_DIR/bridge.sock"
 
+        fun pidFileOf(context: Context): File = File(context.filesDir, "runtime/hostbridge.pid")
         fun auditFileOf(context: Context): File = File(context.filesDir, "runtime/host-audit.jsonl")
         fun guardFileOf(context: Context): File = File(context.filesDir, "runtime/host-guard.conf")
 
@@ -185,6 +194,9 @@ class HostExecBridge(
             f.parentFile?.mkdirs()
             if (!f.isFile) {
                 runCatching { f.writeText("enabled=1\n") }
+            }
+            if (f.isFile) {
+                runCatching { Os.chmod(f.path, 0x180) } // 0600
             }
         }
 
@@ -232,7 +244,7 @@ class HostExecBridge(
                     "dd-raw-block (禁止直接覆写 /dev/block 底层块设备)",
                     "filesystem-format (禁止 mkfs / wipefs / blkdiscard 格式化)",
                     "dangerous-reboot (禁止 reboot bootloader / recovery / edl / wipe_data)",
-                    "pm-destructive (禁止 pm uninstall 与清理 SystemUI)",
+                    "pm-destructive (禁止 pm uninstall / pm clear / cmd package uninstall)",
                 ),
                 "entries" to entries,
             )
@@ -247,13 +259,33 @@ class HostExecBridge(
                 for (r in cleaned) append("deny=").append(r).append('\n')
             }
             val tmp = File("${f.absolutePath}.tmp")
-            tmp.writeText(content)
-            check(tmp.renameTo(f)) { "failed to save host guard config" }
+            try {
+                tmp.writeText(content)
+                runCatching { Os.chmod(tmp.path, 0x180) } // 0600
+                check(tmp.renameTo(f)) { "failed to save host guard config" }
+                runCatching { Os.chmod(f.path, 0x180) } // 0600
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
         }
 
         fun clearAudit(context: Context) {
             val af = auditFileOf(context)
-            if (af.isFile) runCatching { af.writeText("") }
+            if (!af.isFile) return
+            runCatching {
+                RandomAccessFile(af, "rw").use { raf ->
+                    raf.channel.use { ch ->
+                        val lock = ch.lock()
+                        try {
+                            ch.truncate(0L)
+                            ch.force(true)
+                        } finally {
+                            lock.release()
+                        }
+                    }
+                }
+                Os.chmod(af.path, 0x180) // 0600
+            }
         }
     }
 }

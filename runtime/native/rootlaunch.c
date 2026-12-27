@@ -45,19 +45,31 @@ static void die(const char *msg) {
     _exit(126);
 }
 
-static void mkdir_p(const char *path, mode_t mode) {
-    char buf[PATH_MAX];
-    size_t len = strlen(path);
-    if (len == 0 || len >= sizeof(buf)) return;
-    memcpy(buf, path, len + 1);
-    for (char *p = buf + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            mkdir(buf, mode);
-            *p = '/';
+static int is_valid_guest_rel(const char *guest_dst, char *rel_out, size_t rel_cap) {
+    if (!guest_dst || !rel_out || rel_cap == 0) return 0;
+    const char *p = guest_dst;
+    while (*p == '/') p++;
+    if (!*p) return 0;
+    size_t pos = 0;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != '/') p++;
+        size_t len = (size_t)(p - start);
+        if (len == 1 && start[0] == '.') continue;
+        if (len == 2 && start[0] == '.' && start[1] == '.') return 0;
+        if (pos > 0) {
+            if (pos + 1 >= rel_cap) return 0;
+            rel_out[pos++] = '/';
         }
+        if (len >= rel_cap - pos) return 0;
+        memcpy(rel_out + pos, start, len);
+        pos += len;
     }
-    mkdir(buf, mode);
+    if (pos == 0) return 0;
+    rel_out[pos] = '\0';
+    return 1;
 }
 
 static int path_exists(const char *p) {
@@ -65,38 +77,152 @@ static int path_exists(const char *p) {
     return stat(p, &st) == 0;
 }
 
+static int lstat_is_dir(const char *p) {
+    struct stat st;
+    return lstat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 static int is_dir(const char *p) {
     struct stat st;
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static void ensure_bind_target(const char *src, const char *target) {
-    if (is_dir(src)) {
-        mkdir_p(target, 0755);
-    } else {
-        char parent[PATH_MAX];
-        snprintf(parent, sizeof(parent), "%s", target);
-        char *slash = strrchr(parent, '/');
-        if (slash && slash != parent) {
-            *slash = '\0';
-            mkdir_p(parent, 0755);
+static int verify_no_symlink_under(const char *rootfs, const char *guest_rel, int expect_dir) {
+    char rel[PATH_MAX];
+    if (!is_valid_guest_rel(guest_rel, rel, sizeof(rel))) return -1;
+    char cur[PATH_MAX];
+    int n = snprintf(cur, sizeof(cur), "%s", rootfs);
+    if (n < 0 || (size_t)n >= sizeof(cur)) return -1;
+    size_t pos = (size_t)n;
+    while (pos > 1 && cur[pos - 1] == '/') cur[--pos] = '\0';
+
+    char *p = rel;
+    while (*p) {
+        char *slash = strchr(p, '/');
+        if (slash) *slash = '\0';
+        size_t len = strlen(p);
+        if (pos + 1 + len >= sizeof(cur)) return -1;
+        cur[pos++] = '/';
+        memcpy(cur + pos, p, len);
+        pos += len;
+        cur[pos] = '\0';
+        struct stat st;
+        if (lstat(cur, &st) == 0) {
+            if (S_ISLNK(st.st_mode)) {
+                fprintf(stderr, "[rootlaunch] refusing symlink component: %s\n", cur);
+                return -1;
+            }
+            if ((slash != NULL || expect_dir) && !S_ISDIR(st.st_mode)) {
+                fprintf(stderr, "[rootlaunch] expected directory component: %s\n", cur);
+                return -1;
+            }
         }
-        int fd = open(target, O_CREAT | O_WRONLY, 0644);
-        if (fd >= 0) close(fd);
+        if (!slash) break;
+        p = slash + 1;
     }
+    return 0;
 }
 
-static void do_bind(const char *rootfs, const char *src, const char *guest_dst, int recursive, int optional) {
+static int mkdir_p_under(const char *rootfs, const char *guest_rel, mode_t mode,
+                         int should_chown, uid_t uid, gid_t gid) {
+    char rel[PATH_MAX];
+    if (!is_valid_guest_rel(guest_rel, rel, sizeof(rel))) return -1;
+    char cur[PATH_MAX];
+    int n = snprintf(cur, sizeof(cur), "%s", rootfs);
+    if (n < 0 || (size_t)n >= sizeof(cur)) return -1;
+    size_t pos = (size_t)n;
+    while (pos > 1 && cur[pos - 1] == '/') cur[--pos] = '\0';
+
+    char *p = rel;
+    while (*p) {
+        char *slash = strchr(p, '/');
+        if (slash) *slash = '\0';
+        size_t len = strlen(p);
+        if (pos + 1 + len >= sizeof(cur)) return -1;
+        cur[pos++] = '/';
+        memcpy(cur + pos, p, len);
+        pos += len;
+        cur[pos] = '\0';
+
+        struct stat st;
+        if (lstat(cur, &st) == 0) {
+            if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+                fprintf(stderr, "[rootlaunch] refusing unsafe path component: %s\n", cur);
+                return -1;
+            }
+        } else if (errno == ENOENT) {
+            if (mkdir(cur, mode) != 0 && errno != EEXIST) return -1;
+            if (lstat(cur, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+                fprintf(stderr, "[rootlaunch] created path is not a real dir: %s\n", cur);
+                return -1;
+            }
+            if (should_chown) (void)lchown(cur, uid, gid);
+        } else {
+            return -1;
+        }
+        if (!slash) break;
+        p = slash + 1;
+    }
+    return 0;
+}
+
+static int ensure_bind_target_under(const char *rootfs, const char *guest_rel, const char *src,
+                                    char *target_out, size_t target_cap,
+                                    int should_chown, uid_t uid, gid_t gid) {
+    char rel[PATH_MAX];
+    if (!is_valid_guest_rel(guest_rel, rel, sizeof(rel))) return -1;
+    int n = snprintf(target_out, target_cap, "%s/%s", rootfs, rel);
+    if (n < 0 || (size_t)n >= target_cap) return -1;
+
+    if (is_dir(src)) {
+        return mkdir_p_under(rootfs, rel, 0755, should_chown, uid, gid);
+    }
+
+    char parent_rel[PATH_MAX];
+    snprintf(parent_rel, sizeof(parent_rel), "%s", rel);
+    char *slash = strrchr(parent_rel, '/');
+    if (slash) {
+        *slash = '\0';
+        if (mkdir_p_under(rootfs, parent_rel, 0755, should_chown, uid, gid) != 0) return -1;
+    }
+
+    struct stat st;
+    if (lstat(target_out, &st) == 0) {
+        if (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)) {
+            fprintf(stderr, "[rootlaunch] refusing unsafe file bind target: %s\n", target_out);
+            return -1;
+        }
+        return 0;
+    }
+    int fd = open(target_out, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        if (should_chown) (void)fchown(fd, uid, gid);
+        close(fd);
+        return 0;
+    }
+    if (errno == EEXIST) {
+        if (lstat(target_out, &st) == 0 && !S_ISLNK(st.st_mode) && !S_ISDIR(st.st_mode)) return 0;
+    }
+    return -1;
+}
+
+static void do_bind(const char *rootfs, const char *src, const char *guest_dst, int recursive, int optional,
+                    int should_chown, uid_t uid, gid_t gid) {
     if (!path_exists(src)) {
         if (optional) return;
         fprintf(stderr, "[rootlaunch] bind source missing: %s\n", src);
         _exit(126);
     }
     char target[PATH_MAX];
-    const char *rel = guest_dst;
-    while (*rel == '/') rel++;
-    snprintf(target, sizeof(target), "%s/%s", rootfs, rel);
-    ensure_bind_target(src, target);
+    if (ensure_bind_target_under(rootfs, guest_dst, src, target, sizeof(target), should_chown, uid, gid) != 0 ||
+        verify_no_symlink_under(rootfs, guest_dst, is_dir(src)) != 0) {
+        if (optional) {
+            fprintf(stderr, "[rootlaunch] optional bind rejected %s -> %s\n", src, guest_dst);
+            return;
+        }
+        fprintf(stderr, "[rootlaunch] bind rejected %s -> %s\n", src, guest_dst);
+        _exit(126);
+    }
 
     unsigned long flags = MS_BIND | (recursive ? MS_REC : 0);
     if (mount(src, target, NULL, flags, NULL) != 0) {
@@ -196,6 +322,10 @@ int main(int argc, char **argv) {
         return 126;
     }
 
+    int should_chown = (has_uid || has_gid);
+    uid_t owner_uid = has_uid ? target_uid : (uid_t)target_gid;
+    gid_t owner_gid = has_gid ? target_gid : (gid_t)target_uid;
+
     /* 若宿主 su 包装进程被终止，容器主进程同步收到 SIGTERM 避免变成孤儿进程 */
     prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
 
@@ -205,42 +335,52 @@ int main(int argc, char **argv) {
 
     /* 2. 挂载容器基础内核文件系统 */
     char pbuf[PATH_MAX];
+    if (mkdir_p_under(rootfs, "proc", 0755, should_chown, owner_uid, owner_gid) != 0) die("prepare /proc");
     snprintf(pbuf, sizeof(pbuf), "%s/proc", rootfs);
-    mkdir_p(pbuf, 0755);
     if (mount("proc", pbuf, "proc", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL) != 0) {
         /* 部分内核/SELinux 策略限制二次 mount proc，回退为 bind /proc */
-        do_bind(rootfs, "/proc", "/proc", 1, 0);
+        do_bind(rootfs, "/proc", "/proc", 1, 0, should_chown, owner_uid, owner_gid);
     }
 
-    do_bind(rootfs, "/sys", "/sys", 1, 1);
-    do_bind(rootfs, "/dev", "/dev", 1, 0);
+    do_bind(rootfs, "/sys", "/sys", 1, 1, should_chown, owner_uid, owner_gid);
+    do_bind(rootfs, "/dev", "/dev", 1, 0, should_chown, owner_uid, owner_gid);
 
-    /* 确保 /dev/pts 和 /dev/shm 可用 */
-    snprintf(pbuf, sizeof(pbuf), "%s/dev/pts", rootfs);
-    if (!path_exists(pbuf)) {
-        mkdir_p(pbuf, 0755);
-        mount("devpts", pbuf, "devpts", MS_NOSUID | MS_NOEXEC, "gid=5,mode=620,ptmxmode=0666");
-    }
+    /* /dev is a recursive bind mount of host /dev; do not mkdir/chmod/overwrite /dev/pts. */
     snprintf(pbuf, sizeof(pbuf), "%s/dev/shm", rootfs);
-    mkdir_p(pbuf, 01777);
-    if (mount("tmpfs", pbuf, "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=64m") != 0) {
-        /* 若 tmpfs 被 SELinux 禁止，仍保留可写目录 */
-        chmod(pbuf, 01777);
+    if (lstat_is_dir(pbuf)) {
+        if (mount("tmpfs", pbuf, "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=64m") != 0) {
+            /* Fall back to container-private shm directory without mutating host /dev. */
+            char shm_src[PATH_MAX];
+            snprintf(shm_src, sizeof(shm_src), "%s/var/lib/dsh-app/shm", rootfs);
+            if (verify_no_symlink_under(rootfs, "var/lib/dsh-app/shm", 1) == 0 && lstat_is_dir(shm_src)) {
+                if (mount(shm_src, pbuf, NULL, MS_BIND, NULL) == 0) {
+                    mount(NULL, pbuf, NULL, MS_REC | MS_PRIVATE, NULL);
+                }
+            }
+        }
     }
 
-    /* 确保 /tmp 具备 01777 */
-    snprintf(pbuf, sizeof(pbuf), "%s/tmp", rootfs);
-    mkdir_p(pbuf, 01777);
-    chmod(pbuf, 01777);
+    /* 确保 /tmp 存在且非软链；chmod 01777 延迟到 chroot(".") 之后执行 */
+    if (mkdir_p_under(rootfs, "tmp", 0755, should_chown, owner_uid, owner_gid) != 0) die("prepare /tmp");
 
     /* 3. 绑定用户与业务目录（/sdcard、/run/agentbox-host 等） */
     for (int i = 0; i < nbinds; i++) {
-        do_bind(rootfs, binds[i].src, binds[i].dst, 1, 1);
+        do_bind(rootfs, binds[i].src, binds[i].dst, 1, 1, should_chown, owner_uid, owner_gid);
     }
 
     /* 4. 切换根目录 */
     if (chdir(rootfs) != 0) die("chdir(rootfs)");
     if (chroot(".") != 0) die("chroot(.)");
+
+    struct stat tmp_st;
+    if (lstat("/tmp", &tmp_st) == 0 && S_ISDIR(tmp_st.st_mode)) {
+        int tfd = open("/tmp", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (tfd >= 0) {
+            (void)fchmod(tfd, 01777);
+            close(tfd);
+        }
+    }
+
     if (chdir(cwd) != 0) {
         if (chdir("/") != 0) die("chdir(/)");
     }

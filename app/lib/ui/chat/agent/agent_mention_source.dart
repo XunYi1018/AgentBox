@@ -93,8 +93,11 @@ Future<List<AgentSessionSummary>> readAgentMentionCatalog(WidgetRef ref, String 
     try {
       await ref.read(agentSessionsProvider(null).notifier).refresh().timeout(const Duration(seconds: 6));
     } catch (_) {}
+    if (!ref.context.mounted) return const [];
   }
-  final refreshed = ref.read(agentSessionsProvider(null)).sessions;
+  final refreshed = ref.read(activeAgentBackendProvider) == backendId
+      ? ref.read(agentSessionsProvider(null)).sessions
+      : const <AgentSessionSummary>[];
   final live = ref.read(agentBackendsProvider).value?.live ?? const <AgentLiveSession>[];
   final byId = <String, AgentSessionSummary>{};
   for (final s in refreshed) {

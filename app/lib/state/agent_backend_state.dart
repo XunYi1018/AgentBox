@@ -728,14 +728,11 @@ class AgentChatController extends Notifier<AgentChatView> {
       _blank();
       state = _fresh(connected: state.connected, opening: true);
       unawaited(
-        channel
-            .close(oldKey)
-            .catchError((_) {})
-            .whenComplete(() {
-              if (ref.mounted && nextGen == _generation && identical(channel, _channel)) {
-                unawaited(_trackWake(nextGen, true, () => _runWake(channel, nextGen)));
-              }
-            }),
+        _trackWake(nextGen, true, () async {
+          await channel.close(oldKey).catchError((_) {});
+          if (!ref.mounted || nextGen != _generation || !identical(channel, _channel)) return false;
+          return _runWake(channel, nextGen);
+        }),
       );
     });
     ref.onDispose(() {
@@ -938,7 +935,7 @@ class AgentChatController extends Notifier<AgentChatView> {
         ? await _trackWake(
             generation,
             true,
-            () => _open(saved, generation, wake: _Wake.always, quiet: true, silentFailure: _activeWakeSilent),
+            () => _open(saved, generation, wake: _Wake.always, quiet: true, isSilent: () => _activeWakeSilent),
           )
         : await _open(saved, generation, wake: _Wake.never, quiet: true);
     if (!ref.mounted || generation != _generation || !identical(channel, _channel)) return;
@@ -1029,6 +1026,7 @@ class AgentChatController extends Notifier<AgentChatView> {
     required _Wake wake,
     bool quiet = false,
     bool silentFailure = false,
+    bool Function()? isSilent,
   }) async {
     final channel = _channel;
     if (channel == null) return false;
@@ -1078,7 +1076,7 @@ class AgentChatController extends Notifier<AgentChatView> {
       return true;
     } catch (error) {
       if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return false;
-      _openFailed(saved, error, wake: wake, quiet: quiet, silentFailure: silentFailure);
+      _openFailed(saved, error, wake: wake, quiet: quiet, silentFailure: isSilent?.call() ?? silentFailure);
       return false;
     }
   }
@@ -1128,9 +1126,17 @@ class AgentChatController extends Notifier<AgentChatView> {
     final saved = state.saved;
     if (saved != null) {
       state = _view(opening: true, waking: true, loading: _events.isEmpty);
-      return _open(saved, generation, wake: _Wake.always, quiet: _activeWakeSilent, silentFailure: _activeWakeSilent);
+      return _open(
+        saved,
+        generation,
+        wake: _Wake.always,
+        quiet: _activeWakeSilent,
+        isSilent: () => _activeWakeSilent,
+      );
     }
 
+    // A concurrent send() is already driving session creation after waiting on _wakingFuture.
+    if (_pending != null) return false;
     state = _view(opening: true, waking: true);
     try {
       await _create(channel, generation, remember: false);
@@ -1238,13 +1244,15 @@ class AgentChatController extends Notifier<AgentChatView> {
   }
 
   void _completePark(String key, AgentChannel channel) {
-    if (!ref.mounted || !identical(channel, _channel) || _parked || !state.connected) return;
+    if (!ref.mounted || !identical(channel, _channel) || _parked) return;
     final session = state.session;
     if (session == null || session.key != key) return;
     if (_transcript.running || _pending != null || state.approvals.isNotEmpty || state.questions.isNotEmpty) return;
     _parked = true;
     _retryTimer?.cancel();
-    unawaited(channel.detach(session.key).catchError((_) {}));
+    if (state.connected) {
+      unawaited(channel.detach(session.key).catchError((_) {}));
+    }
   }
 
   void _adopt(AgentAttachment attachment, {bool remember = true}) {
@@ -1648,7 +1656,7 @@ class AgentChatController extends Notifier<AgentChatView> {
         // message. Woken, then sent.
         submitted = false;
         if (!ref.mounted || generation != _generation) return false;
-        _ended();
+        _ended(reason: 'not-live');
         state = _view(opening: true, waking: true);
         await _session(channel, generation);
         submitted = true;
@@ -1683,7 +1691,7 @@ class AgentChatController extends Notifier<AgentChatView> {
       // (true: it may have gone). Failing before that, the draft comes back.
       if (!ref.mounted || generation != _generation) return submitted;
       _pending = null;
-      if (_notLive(error)) _ended();
+      if (_notLive(error)) _ended(reason: 'not-live');
       if (state.session == null) _rest();
       final unsure =
           submitted &&
@@ -1891,7 +1899,7 @@ class AgentChatController extends Notifier<AgentChatView> {
       return null;
     } catch (error) {
       if (!ref.mounted) return null;
-      if (_notLive(error)) _ended();
+      if (_notLive(error)) _ended(reason: 'not-live');
       final message = _describe(error);
       state = _view(error: message);
       return message;
@@ -2057,16 +2065,19 @@ class AgentChatController extends Notifier<AgentChatView> {
     final channel = _channel;
     if (wasAwake && channel != null) {
       _autoWakeAttempted = true;
-      if (key != null) {
-        if (hadHistory) {
-          unawaited(_guard(() => channel.detach(key), quiet: true));
-        } else {
-          await _guard(() => channel.close(key), quiet: true);
-        }
-      }
-      if (ref.mounted && generation == _generation && identical(channel, _channel)) {
-        unawaited(_trackWake(generation, true, () => _runWake(channel, generation)));
-      }
+      unawaited(
+        _trackWake(generation, true, () async {
+          if (key != null) {
+            if (hadHistory) {
+              unawaited(_guard(() => channel.detach(key), quiet: true));
+            } else {
+              await _guard(() => channel.close(key), quiet: true);
+            }
+          }
+          if (!ref.mounted || generation != _generation || !identical(channel, _channel)) return false;
+          return _runWake(channel, generation);
+        }),
+      );
       return;
     }
     if (key != null && channel != null) {
@@ -2111,18 +2122,15 @@ class AgentChatController extends Notifier<AgentChatView> {
     if (previous != null) {
       unawaited((previousHadHistory ? channel.detach(previous) : channel.close(previous)).catchError((_) {}));
     }
-    final autoWake = await readAgentAutoWake();
-    if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return;
-    final shouldWake = (wasAwake || autoWake) && _canAutoWakeBackend();
-    if (shouldWake) {
-      await _trackWake(
-        generation,
-        true,
-        () => _open(saved, generation, wake: _Wake.always, silentFailure: _activeWakeSilent),
-      );
-    } else {
-      await _open(saved, generation, wake: _Wake.unlessKept);
-    }
+    await _trackWake(generation, true, () async {
+      final autoWake = await readAgentAutoWake();
+      if (!ref.mounted || !identical(channel, _channel) || generation != _generation) return false;
+      final shouldWake = !_activeWakeSilent || ((wasAwake || autoWake) && _canAutoWakeBackend());
+      if (shouldWake) {
+        return _open(saved, generation, wake: _Wake.always, isSilent: () => _activeWakeSilent);
+      }
+      return _open(saved, generation, wake: _Wake.unlessKept);
+    });
   }
 
   Future<void> _guard(Future<void> Function() action, {bool quiet = false}) async {
@@ -2131,7 +2139,7 @@ class AgentChatController extends Notifier<AgentChatView> {
     } catch (error) {
       if (!ref.mounted) return;
       // Asked of a session the Host has closed meanwhile.
-      if (_notLive(error)) _ended();
+      if (_notLive(error)) _ended(reason: 'not-live');
       if (!quiet) state = _view(error: _describe(error));
     }
   }

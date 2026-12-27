@@ -302,7 +302,8 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
     if (text == null) return;
     _input.restoreDraft(text);
     _focus.requestFocus();
-    Future.microtask(() => ref.read(agentDraftProvider.notifier).put(null));
+    final draft = ref.read(agentDraftProvider.notifier);
+    Future.microtask(() => draft.put(null));
   }
 
   /// A suggestion goes into the composer, as on DSH's new chat.
@@ -503,6 +504,7 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
         case BeforeSendProceed(:final text):
           sendText = text;
       }
+      if (!mounted) return;
     }
     _input.clear();
     if (question != null) {
@@ -804,7 +806,7 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
   /// 「引用」 on a message: the passage above the composer.
   Future<void> _secondLook(String backend) async {
     final ask = await showSecondLookSheet(context, self: backend);
-    if (ask != null) await ref.read(agentChatProvider.notifier).send(ask);
+    if (ask != null && mounted) await ref.read(agentChatProvider.notifier).send(ask);
   }
 
   void _quote(String passage) {

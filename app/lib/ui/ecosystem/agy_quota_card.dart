@@ -231,6 +231,7 @@ class _AgentQuotaCardState extends ConsumerState<AgentQuotaCard> {
     if (oldWidget.backendId != widget.backendId) {
       _forced = null;
       _refreshError = null;
+      _refreshing = false;
     }
   }
 
@@ -243,24 +244,34 @@ class _AgentQuotaCardState extends ConsumerState<AgentQuotaCard> {
   Future<void> _refreshNow() async {
     final connection = ref.read(agentBackendsConnectionProvider);
     if (connection == null || _refreshing) return;
+    final requestedBackend = widget.backendId;
     Feel.tick();
     setState(() {
       _refreshing = true;
       _refreshError = null;
     });
     try {
-      final fresh = widget.backendId == 'acp:agy'
+      final fresh = requestedBackend == 'acp:agy'
           ? await connection.client.getAgyQuota(refresh: true)
-          : await connection.client.getAgentQuota(widget.backendId, refresh: true);
-      if (mounted) setState(() => _forced = fresh);
-      if (widget.backendId == 'acp:agy') {
-        ref.invalidate(agyQuotaProvider);
+          : await connection.client.getAgentQuota(requestedBackend, refresh: true);
+      if (!mounted) return;
+      if (widget.backendId == requestedBackend) {
+        setState(() => _forced = fresh);
       }
-      ref.invalidate(agentQuotaProvider(widget.backendId));
+      // agentQuotaProvider('acp:agy') watches agyQuotaProvider.future, so one invalidation refreshes both.
+      if (requestedBackend == 'acp:agy') {
+        ref.invalidate(agyQuotaProvider);
+      } else {
+        ref.invalidate(agentQuotaProvider(requestedBackend));
+      }
     } catch (err) {
-      if (mounted) setState(() => _refreshError = '$err');
+      if (mounted && widget.backendId == requestedBackend) {
+        setState(() => _refreshError = '$err');
+      }
     } finally {
-      if (mounted) setState(() => _refreshing = false);
+      if (mounted && widget.backendId == requestedBackend) {
+        setState(() => _refreshing = false);
+      }
     }
   }
 

@@ -18,6 +18,7 @@ object RootChrootLaunch {
         val argv: List<String>,
         val environment: Map<String, String>,
         val cwd: File,
+        val redactedArgv: List<String> = argv,
     )
 
     /** 检查当前设备是否可无阻塞获得 Root（KernelSU / SukiSU / Magisk / APatch）。 */
@@ -155,6 +156,13 @@ object RootChrootLaunch {
         inner += listOf("--", "/bin/sh", "/opt/agent-host/boot.sh", port.toString())
 
         val cmdLine = "exec " + inner.joinToString(" ") { shellQuote(it) }
+        val redactedInner = inner.mapIndexed { i, arg ->
+            if (i > 0 && inner[i - 1] == "--env") {
+                val eq = arg.indexOf('=')
+                if (eq > 0 && SECRET_KEY.containsMatchIn(arg.substring(0, eq))) "${arg.substring(0, eq)}=***" else arg
+            } else arg
+        }
+        val redactedCmdLine = "exec " + redactedInner.joinToString(" ") { shellQuote(it) }
         // su -mm 确保在全局 mount namespace 中启动，再由 librootlaunch.so 自己 unshare(CLONE_NEWNS)
         val suArgv = listOf(su, "-mm", "-c", cmdLine)
         return Plan(
@@ -165,8 +173,18 @@ object RootChrootLaunch {
                 "ANDROID_DATA" to (System.getenv("ANDROID_DATA") ?: "/data"),
             ),
             cwd = context.filesDir,
+            redactedArgv = listOf(su, "-mm", "-c", redactedCmdLine),
         )
     }
+
+    private val SECRET_KEY = Regex("(?i)(key|token|secret|password)")
+    private val QUOTED_ENV_VALUE = Regex("""'--env'\s+'([^=']+)=((?:[^']|'\\'')*)'""")
+
+    internal fun redactShellCommand(cmd: String): String =
+        QUOTED_ENV_VALUE.replace(cmd) { match ->
+            val key = match.groupValues[1]
+            if (SECRET_KEY.containsMatchIn(key)) "'--env' '$key=***'" else match.value
+        }
 
     internal fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 }

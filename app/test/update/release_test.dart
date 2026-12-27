@@ -120,6 +120,37 @@ void main() {
       expect(() => parseUpdateManifest({'version': 'soon'}), throwsFormatException);
       expect(() => parseUpdateManifest('<html>'), throwsFormatException);
     });
+
+    test('bad or traversing tags are refused', () {
+      for (final badTag in ['../evil', 'v1.2.0/extra', 'v1.2.0?x=1', 'v1..2', '', 123]) {
+        expect(() => parseUpdateManifest({'version': '1.2.0', 'tag': badTag}), throwsFormatException);
+      }
+      final gh = jsonDecode(fixture('github_release.json')) as Map<String, Object?>;
+      expect(() => parseGithubRelease({...gh, 'tag_name': 'v1.2.0..1'}), throwsFormatException);
+    });
+
+    test('non-HTTPS asset URLs are refused except loopback HTTP', () {
+      final release = parseUpdateManifest({
+        'version': '1.2.0',
+        'assets': {
+          'arm64': {'name': 'a.apk', 'url': 'http://evil.example.com/a.apk', 'sha256': 'a' * 64},
+          'x64': {'name': 'x.apk', 'url': 'file:///tmp/x.apk', 'sha256': 'a' * 64},
+          'windows-x64': {'name': 'w.zip', 'url': 'http://[::1]:8080/w.zip', 'sha256': 'a' * 64},
+        },
+      });
+      expect(release.apks, isEmpty);
+      expect(release.desktopAsset?.url.toString(), 'http://[::1]:8080/w.zip');
+
+      final local = parseUpdateManifest({
+        'version': '1.2.0',
+        'assets': {
+          'arm64': {'name': 'a.apk', 'url': 'http://127.0.0.1:9000/a.apk', 'sha256': 'a' * 64},
+          'x64': {'name': 'x.apk', 'url': 'http://localhost:9000/x.apk', 'sha256': 'a' * 64},
+        },
+      });
+      expect(local.apkFor(ApkFlavor.arm64)?.url.host, '127.0.0.1');
+      expect(local.apkFor(ApkFlavor.x64)?.url.host, 'localhost');
+    });
   });
 
   group('names and checksums', () {

@@ -190,6 +190,17 @@ internal fun resumeRootfsInstall(
 ): Boolean {
     val rootfs = File(base, "rootfs")
     if (File(base, "rootfs.version").present() || !rootfs.isDirectory) return false
+    if (raw.optInt("schema", 1) == 3) {
+        if (rootfs.isSymlink() || File(base, "home.carry").present() || File(base, "rootfs.old").present()) {
+            return false
+        }
+        if (!File(rootfs, "opt/agent-host").isDirectory ||
+            (!File(rootfs, "bin/sh").present() && !File(rootfs, "usr/bin/sh").present())) {
+            return false
+        }
+        finishRootfsInstall(base, version, keep, dropKept, sync)
+        return true
+    }
     try {
         // Reuse the installed-system checks, including the old/carry rejection. Here the
         // payload was already published, so its identity must match this APK exactly.
@@ -226,16 +237,29 @@ internal fun activateRuntimeUpdate(
             }
             onLog("[agentbox] hot-updating managed host layer; preserving user container & agents")
             for (rel in paths) {
+                val parts = rel.split('/')
+                require(rel.isNotBlank() && !rel.startsWith("/") && parts.none { it.isEmpty() || it == "." || it == ".." }) {
+                    "invalid schema 3 engine path: $rel"
+                }
                 val src = File(staging, rel)
-                if (!src.exists()) continue
+                if (!src.present()) continue
+                check(!src.isSymlink()) { "refusing symlink source for $rel" }
                 val dst = File(rootfs, rel)
+                checkNoSymlinkPath(rootfs, rel)
                 val backup = File(base, "slim-old-${rel.replace('/', '_')}")
                 backup.deleteRecursivelySafely()
                 dst.parentFile?.mkdirs()
-                if (dst.exists()) dst.renameTo(backup)
-                check(src.renameTo(dst)) { "failed to update $rel" }
+                val hadDst = dst.present()
+                if (hadDst && !dst.renameTo(backup)) {
+                    throw IllegalStateException("failed to back up $rel before hot-update")
+                }
+                if (!src.renameTo(dst)) {
+                    if (hadDst) backup.renameTo(dst)
+                    throw IllegalStateException("failed to update $rel")
+                }
                 backup.deleteRecursivelySafely()
             }
+            if (keep != null && !File(base, "rootfs.version").present()) restoreKept(keep, rootfs, dropKept)
             sync()
             publishRuntimeVersion(base, version, ::syncDirectory)
             staging.deleteRecursivelySafely()
@@ -322,12 +346,20 @@ internal fun activateRootfs(
     retired.deleteRecursivelySafely()
 }
 
+private fun checkNoSymlinkPath(root: File, rel: String) {
+    var cur = root
+    for (part in rel.split('/').filter { it.isNotEmpty() }) {
+        cur = File(cur, part)
+        check(!cur.isSymlink()) { "refusing symlink path for $rel: ${cur.path}" }
+    }
+}
+
 private fun finishRootfsInstall(
     base: File, version: String, keep: File?, dropKept: Boolean, sync: () -> Unit,
     syncDirectory: (File) -> Unit = ::syncDirectory,
 ) {
     val rootfs = File(base, "rootfs")
-    listOf("root", "root/workspace", "tmp", "dev", "proc", "sys", "run/agentbox-host", "sdcard", "var/lib/dsh-app/empty", "var/lib/dsh-app/shm")
+    listOf("root", "root/workspace", "tmp", "dev", "proc", "sys", "run/agentbox-host", "sdcard", "storage", "var/lib/dsh-app/empty", "var/lib/dsh-app/shm")
         .forEach { File(rootfs, it).mkdirs() }
     File(rootfs, "tmp").setWritable(true, false)
     // Before the version: until everything kept is back, the runtime reads as not installed.

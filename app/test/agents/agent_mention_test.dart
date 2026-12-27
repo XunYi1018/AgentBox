@@ -26,7 +26,9 @@ class _StubHttpConnection extends DshConnection {
     bool followRedirects = true,
     int? maxResponseBytes,
   }) async {
-    final q = (query?['q'] ?? Uri.parse(path).queryParameters['q'] ?? '').trim().toLowerCase();
+    expect(path, '/dsh-go/v1/ecosystem/workspace-files');
+    expect(path, isNot(contains('?')));
+    final q = (query?['q'] ?? '').trim().toLowerCase();
     final matched = q.isEmpty
         ? files
         : files.where((f) => (f['path'] as String? ?? '').toLowerCase().contains(q)).toList();

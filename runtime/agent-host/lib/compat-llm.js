@@ -58,6 +58,7 @@ function formatMessagesPrompt(messages) {
 function extractAssistantText(event) {
   if (!event || typeof event !== 'object') return '';
   if (event.type === 'assistant.delta') {
+    if (event.delta?.kind === 'text' && typeof event.delta.text === 'string') return event.delta.text;
     if (typeof event.text === 'string') return event.text;
     if (typeof event.delta === 'string') return event.delta;
     if (event.block?.type === 'text' && typeof event.block.text === 'string') return event.block.text;
@@ -136,9 +137,16 @@ export function createCompatLlmRoutes({ getHub, send, readJson, error }) {
         let backendId;
         let sessionKey = null;
         let detach = null;
+        let timeout = null;
+        let settleDone = null;
         let closedByClient = false;
 
         const cleanup = () => {
+          if (timeout !== null) {
+            clearTimeout(timeout);
+            timeout = null;
+          }
+          settleDone?.(null);
           try { detach?.(); } catch {}
           detach = null;
           if (sessionKey) {
@@ -148,10 +156,15 @@ export function createCompatLlmRoutes({ getHub, send, readJson, error }) {
           }
         };
 
-        req.once('close', () => {
+        res.once?.('close', () => {
           if (!res.writableEnded) {
             closedByClient = true;
-            if (sessionKey) void hub.cancel(sessionKey, 'user').catch(() => {});
+            if (sessionKey) {
+              try {
+                const p = hub.cancel(sessionKey, 'user');
+                if (p && typeof p.catch === 'function') p.catch(() => {});
+              } catch {}
+            }
             cleanup();
           }
         });
@@ -188,9 +201,10 @@ export function createCompatLlmRoutes({ getHub, send, readJson, error }) {
         let finished = false;
 
         const donePromise = new Promise((resolveDone, rejectDone) => {
-          const timeout = setTimeout(() => {
+          timeout = setTimeout(() => {
             if (!finished) {
               finished = true;
+              timeout = null;
               rejectDone(new Error('容器 Agent 响应超时'));
             }
           }, 180_000);
@@ -198,10 +212,14 @@ export function createCompatLlmRoutes({ getHub, send, readJson, error }) {
           const settle = (err) => {
             if (finished) return;
             finished = true;
-            clearTimeout(timeout);
+            if (timeout !== null) {
+              clearTimeout(timeout);
+              timeout = null;
+            }
             if (err) rejectDone(err);
             else resolveDone();
           };
+          settleDone = settle;
 
           const emitText = (chunkText) => {
             if (!chunkText || closedByClient) return;
@@ -218,14 +236,26 @@ export function createCompatLlmRoutes({ getHub, send, readJson, error }) {
             }
           };
 
-          detach = hub.attach(sessionKey, (events) => {
-            if (finished || closedByClient) return;
-            const list = Array.isArray(events) ? events : [events];
+          const { detach: detachFn } = hub.attach(sessionKey, (msg) => {
+            if (finished || closedByClient || !msg || typeof msg !== 'object') return;
+            if (msg.op === 'closed') {
+              if (emittedLen > 0) settle(null);
+              else settle(new Error(typeof msg.reason === 'string' && msg.reason ? msg.reason : 'Agent 会话已关闭'));
+              return;
+            }
+            const list = msg.op === 'events' && Array.isArray(msg.events)
+              ? msg.events
+              : (Array.isArray(msg) ? msg : [msg]);
             for (const ev of list) {
               if (!ev || typeof ev !== 'object') continue;
               // 自动拒绝工具权限弹窗，确保酒馆/伙伴小屋纯文本对话不会卡死等待审批
-              if (ev.type === 'permission.request' && ev.requestId) {
-                void hub.respondPermission(sessionKey, ev.requestId, { behavior: 'deny', message: 'Pure chat mode' }).catch(() => {});
+              if (ev.type === 'permission.request') {
+                const reqId = ev.request?.requestId ?? ev.requestId;
+                if (reqId) {
+                  try {
+                    hub.respondPermission(sessionKey, reqId, { kind: 'reject', message: 'Pure chat mode' });
+                  } catch { /* ignore */ }
+                }
                 continue;
               }
               if (ev.type === 'assistant.delta') {
@@ -239,8 +269,9 @@ export function createCompatLlmRoutes({ getHub, send, readJson, error }) {
                   if (remainder) emitText(remainder);
                 }
               } else if (ev.type === 'turn.end') {
-                if (ev.status === 'error' && emittedLen === 0) {
-                  settle(new Error(ev.error?.message || ev.reason || 'Agent 回合失败'));
+                const failed = ev.reason?.kind === 'failed' || ev.status === 'error';
+                if (failed && emittedLen === 0) {
+                  settle(new Error(ev.reason?.message || ev.reason?.detail || ev.error?.message || (typeof ev.reason === 'string' ? ev.reason : '') || 'Agent 回合失败'));
                 } else {
                   settle(null);
                 }
@@ -251,8 +282,11 @@ export function createCompatLlmRoutes({ getHub, send, readJson, error }) {
                 return;
               }
             }
-          });
+          }) ?? {};
+          detach = detachFn ?? null;
         });
+        // Prevent unhandled rejections if hub.submit() throws before awaiting donePromise.
+        donePromise.catch(() => {});
 
         try {
           const submitRes = await hub.submit(sessionKey, {

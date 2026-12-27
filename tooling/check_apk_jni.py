@@ -9,6 +9,8 @@ import zipfile
 
 
 REQUIRED_CLASSES = {
+    # A skipped Flutter plugin generation leaves libdartjni.so uninitialized at startup.
+    "Lio/flutter/plugins/GeneratedPluginRegistrant;",
     "Lai/onnxruntime/OrtException;",
     "Lai/onnxruntime/OrtSession;",
     "Lai/onnxruntime/OnnxTensor;",

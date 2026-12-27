@@ -9,13 +9,27 @@ void main() {
     String? seenPath;
     String? seenBackend;
     String? seenCheckLatest;
+    String? seenCwd;
+    String? seenQuery;
     Map<String, Object?>? postedBody;
 
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     server.listen((req) async {
       seenPath = req.uri.path;
-      if (req.uri.path == '/dsh-go/v1/ecosystem/context-config' && req.method == 'GET') {
+      if (req.uri.path == '/dsh-go/v1/ecosystem/workspace-files' && req.method == 'GET') {
+        seenCwd = req.uri.queryParameters['cwd'];
+        seenQuery = req.uri.queryParameters['q'];
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'files': [
+              {'path': 'lib/main.dart', 'kind': 'file'},
+              {'path': 'lib/ui', 'kind': 'directory'},
+            ],
+          }));
+      } else if (req.uri.path == '/dsh-go/v1/ecosystem/context-config' && req.method == 'GET') {
         seenBackend = req.uri.queryParameters['backend'];
         req.response
           ..statusCode = 200
@@ -164,6 +178,12 @@ void main() {
     final conn = DshConnection(Uri.parse('http://127.0.0.1:${server.port}'));
     addTearDown(conn.close);
     final client = DshClient(conn);
+
+    final files = await client.agentWorkspaceFiles('/work/my app', 'chat main');
+    expect(seenPath, '/dsh-go/v1/ecosystem/workspace-files');
+    expect(seenCwd, '/work/my app');
+    expect(seenQuery, 'chat main');
+    expect(files.map((f) => f.path).toList(), ['lib/main.dart', 'lib/ui']);
 
     final cfg = await client.getAgentContextConfig('acp:mcode');
     expect(seenPath, '/dsh-go/v1/ecosystem/context-config');

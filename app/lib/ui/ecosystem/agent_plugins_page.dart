@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../state/agent_backend_state.dart';
-import '../../state/connection_state.dart';
 import '../common/app_dialog.dart';
 import '../common/empty_view.dart';
 import '../common/list_page_row.dart';
@@ -14,6 +13,7 @@ import '../remote/agents_page.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../workspace/text_prompt.dart' show showTextPrompt;
 
 /// 多 Agent 统一插件 / 扩展管理页：
 /// 兼容 Antigravity (`acp:agy`)、MiniMax Code (`acp:mcode`)、DeepSeek Harness (`acp:dsh`) 与 Pi Agent (`acp:pi`)。
@@ -35,6 +35,7 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
 
   late String _agent;
   bool _manualPicked = false;
+  int _loadSeq = 0;
   AgentPluginsSnapshot? _snapshot;
   bool _loading = true;
   bool _busy = false;
@@ -66,9 +67,11 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
   }
 
   Future<void> _load() async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final seq = ++_loadSeq;
+    final requestedAgent = _agent;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null) {
-      if (mounted) {
+      if (mounted && seq == _loadSeq && requestedAgent == _agent) {
         setState(() {
           _loading = false;
           _snapshot = null;
@@ -84,8 +87,8 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
       });
     }
     try {
-      final snap = await conn.client.listAgentPlugins(_agent);
-      if (mounted) {
+      final snap = await conn.client.listAgentPlugins(requestedAgent);
+      if (mounted && seq == _loadSeq && requestedAgent == _agent) {
         setState(() {
           _snapshot = snap;
           _loading = false;
@@ -93,7 +96,7 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
         });
       }
     } on Object catch (err) {
-      if (mounted) {
+      if (mounted && seq == _loadSeq && requestedAgent == _agent) {
         setState(() {
           _loading = false;
           _error = '$err';
@@ -103,6 +106,7 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
   }
 
   void _selectAgent(String next, {bool manual = true}) {
+    if (_busy) return;
     final normalized = _normalizeAgent(next);
     if (manual) _manualPicked = true;
     if (_agent == normalized) return;
@@ -119,12 +123,13 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
   }
 
   Future<void> _toggle(AgentPluginItem item, bool enabled) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
+    final requestedAgent = _agent;
     setState(() => _busy = true);
     try {
-      final snap = await conn.client.toggleAgentPlugin(agent: _agent, id: item.id, enabled: enabled);
-      if (mounted) setState(() => _snapshot = snap);
+      final snap = await conn.client.toggleAgentPlugin(agent: requestedAgent, id: item.id, enabled: enabled);
+      if (mounted && requestedAgent == _agent) setState(() => _snapshot = snap);
     } on Object catch (err) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('切换失败：$err')));
@@ -135,16 +140,17 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
   }
 
   Future<void> _installSpec(String spec, {String? displayName, String? itemId}) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
+    final requestedAgent = _agent;
     setState(() {
       _busy = true;
       _installingId = itemId;
     });
     try {
-      final snap = await conn.client.installAgentPlugin(agent: _agent, spec: spec);
+      final snap = await conn.client.installAgentPlugin(agent: requestedAgent, spec: spec);
       if (mounted) {
-        setState(() => _snapshot = snap);
+        if (requestedAgent == _agent) setState(() => _snapshot = snap);
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('已安装 ${displayName ?? spec}')));
       }
     } on Object catch (err) {
@@ -162,9 +168,8 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
   }
 
   Future<void> _installDialog() async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
-    final ctrl = TextEditingController();
     final hint = _snapshot?.installHint.isNotEmpty == true
         ? _snapshot!.installHint
         : switch (_agent) {
@@ -173,50 +178,27 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
             'acp:pi' => '例如 npm:pi-subagents、npm:pi-web-access',
             _ => '例如 @deepseek-ai/dsh-plugin-xxx',
           };
-    final spec = await showAppDialog<String>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text('安装 ${_labelOf(_agent)} 插件/扩展'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: '插件名称或包地址',
-                hintText: hint,
-                border: const OutlineInputBorder(),
-              ),
-              onSubmitted: (v) => Navigator.pop(dialog, v.trim()),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              hint,
-              style: Theme.of(dialog).textTheme.bodySmall?.copyWith(color: DshColors.of(dialog).textTertiary),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialog, ctrl.text.trim()), child: const Text('安装')),
-        ],
-      ),
+    final spec = await showTextPrompt(
+      context,
+      title: '安装 ${_labelOf(_agent)} 插件/扩展',
+      hint: hint,
+      caption: hint,
+      confirm: '安装',
+      mono: true,
     );
-    ctrl.dispose();
     if (spec == null || spec.isEmpty || !mounted) return;
     await _installSpec(spec);
   }
 
   Future<void> _remove(AgentPluginItem item) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
+    final requestedAgent = _agent;
     final ok = await showAppDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('移除插件/扩展'),
-        content: Text('确认从 ${_labelOf(_agent)} 中移除「${item.name}」吗？'),
+        content: Text('确认从 ${_labelOf(requestedAgent)} 中移除「${item.name}」吗？'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('移除')),
@@ -226,9 +208,9 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
     if (ok != true || !mounted) return;
     setState(() => _busy = true);
     try {
-      final snap = await conn.client.removeAgentPlugin(agent: _agent, id: item.id);
+      final snap = await conn.client.removeAgentPlugin(agent: requestedAgent, id: item.id);
       if (mounted) {
-        setState(() => _snapshot = snap);
+        if (requestedAgent == _agent) setState(() => _snapshot = snap);
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('已移除 ${item.name}')));
       }
     } on Object catch (err) {
@@ -263,9 +245,9 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
 
   @override
   Widget build(BuildContext context) {
-    // 跟随用户在聊天中切换的 Agent 自动更新（未手动切标签时）
+    // 跟随用户在聊天中切换的 Agent 自动更新（未手动切标签且无变更提交时）
     ref.listen<String?>(activeAgentBackendProvider, (_, next) {
-      if (!_manualPicked && next != null && _agents.contains(next)) {
+      if (!_busy && !_manualPicked && next != null && _agents.contains(next)) {
         _selectAgent(next, manual: false);
       }
     });
@@ -323,7 +305,7 @@ class _AgentPluginsPageState extends ConsumerState<AgentPluginsPage> {
                       key: ValueKey('agent-plugin-tab-$id'),
                       label: Text(id == activeAgent ? '${_labelOf(id)}（当前）' : _labelOf(id)),
                       selected: _agent == id,
-                      onSelected: (_) => _selectAgent(id, manual: true),
+                      onSelected: _busy ? null : (_) => _selectAgent(id, manual: true),
                     ),
                   ),
               ],

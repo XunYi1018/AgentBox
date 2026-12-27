@@ -9,6 +9,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.file.Files
 import java.util.zip.GZIPInputStream
 import org.tukaani.xz.XZInputStream
 
@@ -98,12 +99,21 @@ class TarExtractor(
             zeroBlocks = 0
             val type = header[156].toInt().toChar()
             var size = paxSize ?: parseNumber(header, 124, 12)
+            if (size < 0L || size > Long.MAX_VALUE - BLOCK) {
+                throw IOException("invalid tar entry size: $size")
+            }
             when (type) {
                 'L' -> { longName = readString(input, size); continue }
                 'K' -> { longLink = readString(input, size); continue }
                 'x' -> {
                     val pax = parsePax(readString(input, size))
-                    paxPath = pax["path"]; paxLink = pax["linkpath"]; paxSize = pax["size"]?.toLongOrNull()
+                    paxPath = pax["path"]
+                    paxLink = pax["linkpath"]
+                    val rawPaxSize = pax["size"]
+                    paxSize = if (rawPaxSize != null) {
+                        rawPaxSize.toLongOrNull()?.takeIf { it >= 0L && it <= Long.MAX_VALUE - BLOCK }
+                            ?: throw IOException("invalid pax size: $rawPaxSize")
+                    } else null
                     continue
                 }
                 'g' -> { skip(input, padded(size)); continue }
@@ -120,6 +130,11 @@ class TarExtractor(
             val target = resolved.file
             when (type) {
                 '5' -> {
+                    if (isSymlink(target)) {
+                        check(target.delete() || !isSymlink(target)) { "cannot replace symlink directory: ${target.path}" }
+                        verifiedDirs.clear()
+                        createdDirs.clear()
+                    }
                     ensureDir(target)
                     deferredDirModes += target to (if (mode == 0) 0x1ED else mode) // 0755
                 }
@@ -133,10 +148,15 @@ class TarExtractor(
                 }
                 '1' -> {
                     val source = resolve(link)?.file
+                    val rootPrefix = "$rootCanonical${File.separator}"
+                    val sourceSafe = source != null &&
+                        !isSymlink(source) &&
+                        source.canonicalPath.let { it == rootCanonical || it.startsWith(rootPrefix) } &&
+                        source.isFile
                     ensureDir(target.parentFile)
                     deleteIfExists(resolved)
-                    if (source != null && source.isFile) {
-                        FileInputStream(source).use { src -> FileOutputStream(target).use { src.copyTo(it, 1 shl 16) } }
+                    if (sourceSafe) {
+                        FileInputStream(source!!).use { src -> FileOutputStream(target).use { src.copyTo(it, 1 shl 16) } }
                         chmod(target, mode)
                     }
                 }
@@ -206,10 +226,11 @@ class TarExtractor(
     private fun isSymlink(file: File): Boolean = try {
         android.system.OsConstants.S_ISLNK(Os.lstat(file.path).st_mode)
     } catch (_: Exception) {
-        false
+        runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
     }
 
     private fun chmod(file: File, mode: Int) {
+        if (isSymlink(file)) return
         try {
             Os.chmod(file.path, mode)
         } catch (_: Exception) {
@@ -231,12 +252,18 @@ class TarExtractor(
 
     private fun parseNumber(h: ByteArray, off: Int, len: Int): Long {
         if (h[off].toInt() and 0x80 != 0) { // GNU base-256
+            if (h[off].toInt() and 0x40 != 0) throw IOException("negative tar base-256 number")
             var v = (h[off].toLong() and 0x7F)
             for (i in off + 1 until off + len) v = (v shl 8) or (h[i].toLong() and 0xFF)
             return v
         }
         val s = cString(h, off, len).trim()
-        return if (s.isEmpty()) 0 else s.toLong(8)
+        if (s.isEmpty()) return 0
+        return try {
+            s.toLong(8).also { if (it < 0L) throw IOException("negative tar octal number: $s") }
+        } catch (e: NumberFormatException) {
+            throw IOException("invalid tar octal number: $s", e)
+        }
     }
 
     private fun parsePax(text: String): Map<String, String> {
@@ -246,16 +273,25 @@ class TarExtractor(
         while (i < bytes.size) {
             var sp = i
             while (sp < bytes.size && bytes[sp] != ' '.code.toByte()) sp++
+            if (sp <= i || sp >= bytes.size) break
             val len = String(bytes, i, sp - i, Charsets.US_ASCII).toIntOrNull() ?: break
-            val record = String(bytes, sp + 1, len - (sp - i) - 2, Charsets.UTF_8) // minus trailing \n
-            val eq = record.indexOf('=')
-            if (eq > 0) out[record.substring(0, eq)] = record.substring(eq + 1)
+            val headerLen = sp - i
+            if (len <= headerLen + 1 || len > bytes.size - i) break
+            val recordLen = len - headerLen - 2
+            if (recordLen > 0) {
+                val record = String(bytes, sp + 1, recordLen, Charsets.UTF_8) // minus trailing \n
+                val eq = record.indexOf('=')
+                if (eq > 0) out[record.substring(0, eq)] = record.substring(eq + 1)
+            }
             i += len
         }
         return out
     }
 
     private fun readString(input: InputStream, size: Long): String {
+        if (size < 0L || size > MAX_METADATA_BYTES) {
+            throw IOException("invalid tar metadata size: $size")
+        }
         val buf = ByteArray(size.toInt())
         if (!readFully(input, buf)) throw IOException("truncated tar header data")
         skip(input, padded(size) - size)
@@ -330,5 +366,6 @@ class TarExtractor(
     companion object {
         private const val BLOCK = 512
         private const val PAGE = 4096
+        private const val MAX_METADATA_BYTES = 1_048_576L
     }
 }

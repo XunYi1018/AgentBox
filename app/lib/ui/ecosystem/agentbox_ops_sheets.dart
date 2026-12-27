@@ -9,7 +9,6 @@ import '../../feel/feel.dart';
 import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/agent_backend_state.dart';
-import '../../state/connection_state.dart';
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/sheet_title_bar.dart';
@@ -71,12 +70,36 @@ class _PortableProfileSheetState extends ConsumerState<_PortableProfileSheet> {
   }
 
   Future<void> _export() async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
     final pass = _encrypt ? _exportPassCtrl.text.trim() : '';
-    if (_encrypt && pass.length < 4) {
-      setState(() => _statusMessage = '口令加密模式下，口令至少需要 4 位字符');
+    if (_encrypt && pass.length < 8) {
+      setState(() => _statusMessage = '口令加密模式下，口令至少需要 8 位字符');
       return;
+    }
+    if (!_encrypt && !_sanitize) {
+      final confirmed = await showAppDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('确认明文导出完整凭据？'),
+          content: const Text(
+            '当前已关闭口令加密与自动脱敏，导出的 JSON 文件将明文包含 API Key、Token 与请求头等敏感凭据。'
+            '确认继续导出到 Download/AgentBox/ 吗？',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: DshColors.of(dialog).danger,
+                foregroundColor: DshColors.of(dialog).onDanger,
+              ),
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('仍要明文导出'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
     }
     setState(() {
       _busy = true;
@@ -102,7 +125,7 @@ class _PortableProfileSheetState extends ConsumerState<_PortableProfileSheet> {
   }
 
   Future<void> _import() async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
     final path = _importPathCtrl.text.trim();
     if (path.isEmpty) {
@@ -172,9 +195,12 @@ class _PortableProfileSheetState extends ConsumerState<_PortableProfileSheet> {
                       TextField(
                         controller: _exportPassCtrl,
                         obscureText: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        enableIMEPersonalizedLearning: false,
                         decoration: const InputDecoration(
                           isDense: true,
-                          labelText: '设置加密口令（至少 4 位）',
+                          labelText: '设置加密口令（至少 8 位）',
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -208,6 +234,9 @@ class _PortableProfileSheetState extends ConsumerState<_PortableProfileSheet> {
                     TextField(
                       controller: _importPassCtrl,
                       obscureText: true,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      enableIMEPersonalizedLearning: false,
                       decoration: const InputDecoration(
                         isDense: true,
                         labelText: '解密口令（未加密快照留空）',
@@ -277,7 +306,7 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
   }
 
   Future<void> _load() async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null) {
       if (mounted) {
         setState(() {
@@ -310,7 +339,7 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
   }
 
   Future<void> _sleepIdle() async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _sleeping || _killingKey != null) return;
     setState(() => _sleeping = true);
     try {
@@ -331,7 +360,7 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
   }
 
   Future<void> _killSession(ContainerLiveSession session) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _sleeping || _killingKey != null) return;
     final busy = session.status != 'idle';
     final confirmed = await showAppDialog<bool>(
@@ -373,7 +402,7 @@ class _ContainerMonitorSheetState extends ConsumerState<_ContainerMonitorSheet> 
   }
 
   Future<void> _killProcess(ContainerProcessItem proc) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _sleeping || _killingKey != null || !proc.killable) return;
     final confirmed = await showAppDialog<bool>(
       context: context,
@@ -639,7 +668,7 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
   Timer? _pollTimer;
   bool _loading = true;
   bool _busy = false;
-  bool _dangerouslySkip = true;
+  bool _dangerouslySkip = false;
   bool _protectOom = true;
   String? _error;
 
@@ -669,7 +698,7 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
   }
 
   Future<void> _load({bool silent = false}) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null) {
       if (mounted) {
         setState(() {
@@ -685,15 +714,16 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
         _error = null;
       });
     }
+    var nextStatus = _status;
     try {
       final st = await conn.client.remoteControlStatus();
+      nextStatus = st;
       if (mounted) {
         setState(() {
           _status = st;
-          _dangerouslySkip = st.dangerouslySkipPermissions;
+          if (st.running) _dangerouslySkip = st.dangerouslySkipPermissions;
           _loading = false;
         });
-        _schedulePoll(st);
       }
     } on Object catch (err) {
       if (mounted && !silent) {
@@ -702,17 +732,20 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
           _error = '$err';
         });
       }
+    } finally {
+      if (mounted) _schedulePoll(nextStatus);
     }
   }
 
   Future<void> _toggle(bool start) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _busy) return;
     _pollTimer?.cancel();
     setState(() {
       _busy = true;
       _error = null;
     });
+    var nextStatus = _status;
     try {
       final st = start
           ? await conn.client.startRemoteControl(
@@ -720,15 +753,18 @@ class _RemoteControlSheetState extends ConsumerState<_RemoteControlSheet> {
               protectOom: _protectOom,
             )
           : await conn.client.stopRemoteControl();
+      nextStatus = st;
       if (mounted) {
         Feel.tick();
         setState(() => _status = st);
-        _schedulePoll(st);
       }
     } on Object catch (err) {
       if (mounted) setState(() => _error = '$err');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        _schedulePoll(nextStatus);
+      }
     }
   }
 
@@ -908,6 +944,7 @@ class _HostSecuritySheetState extends ConsumerState<_HostSecuritySheet> {
   HostSecurityState? _state;
   bool _loading = true;
   bool _busy = false;
+  String? _error;
   final _ruleCtrl = TextEditingController();
 
   @override
@@ -923,19 +960,34 @@ class _HostSecuritySheetState extends ConsumerState<_HostSecuritySheet> {
   }
 
   Future<void> _load() async {
-    setState(() => _loading = _state == null);
-    final st = await ref.read(localRuntimeProvider.notifier).getHostSecurityState();
-    if (mounted) {
-      setState(() {
-        _state = st;
-        _loading = false;
-      });
+    setState(() {
+      _loading = _state == null;
+      _error = null;
+    });
+    try {
+      final st = await ref.read(localRuntimeProvider.notifier).getHostSecurityState();
+      if (mounted) {
+        setState(() {
+          _state = st;
+          _loading = false;
+        });
+      }
+    } on Object catch (err) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = '读取宿主安全状态失败：$err';
+        });
+      }
     }
   }
 
-  Future<void> _saveGuard(bool enabled, List<String> rules) async {
+  Future<void> _saveGuard(bool enabled, List<String> rules, {bool clearRuleInput = false}) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       final st = await ref.read(localRuntimeProvider.notifier).setHostGuard(
         enabled: enabled,
@@ -943,7 +995,13 @@ class _HostSecuritySheetState extends ConsumerState<_HostSecuritySheet> {
       );
       if (mounted) {
         Feel.tick();
+        if (clearRuleInput) _ruleCtrl.clear();
         setState(() => _state = st);
+      }
+    } on Object catch (err) {
+      if (mounted) {
+        setState(() => _error = '保存护栏设置失败：$err');
+        _showSnack(context, '保存护栏设置失败：$err');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -952,10 +1010,18 @@ class _HostSecuritySheetState extends ConsumerState<_HostSecuritySheet> {
 
   Future<void> _clearAudit() async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       final st = await ref.read(localRuntimeProvider.notifier).clearHostAudit();
       if (mounted) setState(() => _state = st);
+    } on Object catch (err) {
+      if (mounted) {
+        setState(() => _error = '清空审计日志失败：$err');
+        _showSnack(context, '清空审计日志失败：$err');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -991,8 +1057,25 @@ class _HostSecuritySheetState extends ConsumerState<_HostSecuritySheet> {
                 ),
               ],
             ),
-            if (_loading || st == null)
+            if (_loading)
               const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))
+            else if (st == null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(_error ?? '未能读取宿主安全状态', style: TextStyle(color: colors.danger)),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () => unawaited(_load()),
+                      icon: const Icon(AppIcons.refresh, size: 16),
+                      label: const Text('重试'),
+                    ),
+                  ],
+                ),
+              )
             else
               Flexible(
                 child: SingleChildScrollView(
@@ -1000,6 +1083,10 @@ class _HostSecuritySheetState extends ConsumerState<_HostSecuritySheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (_error != null) ...[
+                        Text(_error!, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
+                        const SizedBox(height: 8),
+                      ],
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('启用高危宿主命令护栏'),
@@ -1044,8 +1131,13 @@ class _HostSecuritySheetState extends ConsumerState<_HostSecuritySheet> {
                                 : () {
                                     final kw = _ruleCtrl.text.trim();
                                     if (kw.isEmpty) return;
-                                    _ruleCtrl.clear();
-                                    unawaited(_saveGuard(st.guardEnabled, [...st.customDenyRules, kw]));
+                                    unawaited(
+                                      _saveGuard(
+                                        st.guardEnabled,
+                                        [...st.customDenyRules, kw],
+                                        clearRuleInput: true,
+                                      ),
+                                    );
                                   },
                             child: const Text('添加'),
                           ),
@@ -1166,7 +1258,7 @@ class _CliUpdateCenterSheetState extends ConsumerState<_CliUpdateCenterSheet> {
   }
 
   Future<void> _load({required bool checkLatest}) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null) {
       if (mounted) {
         setState(() {
@@ -1202,8 +1294,9 @@ class _CliUpdateCenterSheetState extends ConsumerState<_CliUpdateCenterSheet> {
   }
 
   Future<void> _toggleAgyLock(bool disabled) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _updatingId != null) return;
+    setState(() => _updatingId = 'lock');
     try {
       final snap = await conn.client.setAgyAutoUpdateLock(disabled);
       if (mounted) {
@@ -1217,11 +1310,13 @@ class _CliUpdateCenterSheetState extends ConsumerState<_CliUpdateCenterSheet> {
       }
     } on Object catch (err) {
       if (mounted) setState(() => _notice = '设置锁版失败：$err');
+    } finally {
+      if (mounted) setState(() => _updatingId = null);
     }
   }
 
   Future<void> _update(String agent) async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _updatingId != null) return;
     setState(() {
       _updatingId = agent;
@@ -1246,7 +1341,7 @@ class _CliUpdateCenterSheetState extends ConsumerState<_CliUpdateCenterSheet> {
   }
 
   Future<void> _rollbackAgy() async {
-    final conn = ref.read(activeConnectionProvider).value;
+    final conn = ref.read(agentBackendsConnectionProvider);
     if (conn == null || _updatingId != null) return;
     final ok = await showAppDialog<bool>(
       context: context,
@@ -1313,7 +1408,24 @@ class _CliUpdateCenterSheetState extends ConsumerState<_CliUpdateCenterSheet> {
               ),
             if (_loading)
               const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))
-            else if (snap != null)
+            else if (snap == null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(_notice ?? '未能获取 CLI 版本状态', style: TextStyle(color: colors.danger)),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () => unawaited(_load(checkLatest: false)),
+                      icon: const Icon(AppIcons.refresh, size: 16),
+                      label: const Text('重试'),
+                    ),
+                  ],
+                ),
+              )
+            else
               Flexible(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
